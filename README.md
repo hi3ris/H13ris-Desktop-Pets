@@ -46,7 +46,8 @@ pythonw h13ris_pets.py
 
 Prefer a single `.exe`? Grab it from the [Releases](https://github.com/hi3ris/H13ris-Desktop-Pets/releases)
 page (Windows may show a SmartScreen warning for unsigned apps: *More info → Run anyway*).
-Right-click a demon for the menu. The documentation below is in French.
+Right-click a demon for the menu. On a laptop, **Eco mode** (⚙ Réglages → 🍃 Mode éco) halves the frame rate,
+caps particles and lets the duo nap while you're away; by default it turns on by itself on battery. The documentation below is in French.
 
 ---
 
@@ -151,6 +152,21 @@ normal / long), mode chasse, décor, départs vers la lune, notifications,
 démarrage automatique. Les démons se cachent tout seuls quand une application
 passe en plein écran et ne volent jamais le focus.
 
+## `▚` Mode éco
+
+**⚙ Réglages → 🍃 Mode éco** : *Désactivé*, *Toujours activé* ou *Automatique — sur batterie*
+(par défaut : il s'allume tout seul quand le portable passe sur batterie ou en économiseur de batterie).
+
+- 15 images/s au lieu de 30, 4 au lieu de 10 quand tout le monde dort ;
+- 6 images/s quand personne n'a touché au clavier ni à la souris depuis 3 min ;
+- après 10 min d'absence le duo fait la sieste, et se réveille à ton retour (« Te revoilà ! ») ;
+- moitié moins de particules (cœurs, étincelles, fumée), 24 au plus par démon ;
+- instance seule : son état est écrit sur le disque 2 fois/s au lieu de 12 ;
+- pas de visite surprise d'idoles (le fan meeting reste disponible depuis le menu).
+
+Mesuré sur 20 s (rendu logiciel, hors Windows) : ~11 % de CPU sans éco, ~6 % en éco, ~2 % quand tu t'absentes.
+La simulation avance au même rythme : seules les images sont plus espacées.
+
 ## `▚` Mises à jour, annonces et messages sponsorisés
 
 Le programme lit [`feed.json`](feed.json) (HTTPS, toutes les 6 h, désactivable dans ⚙ Réglages) :
@@ -177,6 +193,7 @@ python tests/test_natural.py   # une journée réelle du village
 python tests/test_demo.py      # mode démo de bout en bout
 python tests/test_online.py    # flux simulé : annonce de mise à jour, messages, à propos
 python tests/test_fanmeet.py   # fan meeting : chaque groupe, groupe perso, interruptions
+python tests/test_eco.py       # mode éco : images/s, particules, sieste, liaison, réglage
 python tests/test_v3.py        # duos, coffres, chasse entre trois instances
 python tests/test_v4.py        # vol et intrus armés
 python tests/render_life.py    # régénère docs/apercu_vie.png
