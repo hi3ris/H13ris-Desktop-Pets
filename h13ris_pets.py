@@ -110,6 +110,17 @@ RUN_SPEED = 170.0        # chasseurs
 PREY_SPEED = 200.0       # fuyards (un peu plus rapides, mais ils fatiguent)
 FPS_ACTIVE = 30
 FPS_SLEEP = 10           # quand les deux dorment : quasi zéro CPU
+# ---- Mode éco : moins de CPU, de GPU et d'écritures disque ----
+ECO_MODES = {"off": "Désactivé", "auto": "Automatique — sur batterie", "on": "Toujours activé"}
+DEFAULT_ECO = "auto"
+ECO_FPS_ACTIVE = 15      # animation deux fois moins fréquente
+ECO_FPS_SLEEP = 4
+ECO_FPS_IDLE = 6         # personne devant l'écran
+ECO_IDLE = 180           # s sans clavier ni souris avant de ralentir encore
+ECO_DOZE = 600           # s d'absence : le duo fait la sieste
+ECO_LINK_HZ = 2          # instance seule : état publié moins souvent
+ECO_PARTICLES = 24       # particules max par pet
+ECO_POWER_CHECK = 30.0   # s entre deux lectures de l'alimentation
 SHOT = 60                # taille des fenêtres projectiles
 PROP = 80                # taille des fenêtres coffres / objets
 LINK_HZ = 12             # fréquence d'échange entre instances
@@ -707,6 +718,45 @@ def foreground_is_fullscreen():
         return False
 
 
+def on_battery():
+    """Windows : vrai sur batterie ou avec l'économiseur de batterie actif."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+
+        class SYSTEM_POWER_STATUS(ctypes.Structure):
+            _fields_ = [("ACLineStatus", wt.BYTE), ("BatteryFlag", wt.BYTE),
+                        ("BatteryLifePercent", wt.BYTE), ("SystemStatusFlag", wt.BYTE),
+                        ("BatteryLifeTime", wt.DWORD), ("BatteryFullLifeTime", wt.DWORD)]
+        ps = SYSTEM_POWER_STATUS()
+        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(ps)):
+            return False
+        return ps.ACLineStatus == 0 or ps.SystemStatusFlag == 1
+    except Exception:
+        return False
+
+
+def input_idle_seconds():
+    """Windows : secondes depuis la dernière touche ou souris (None ailleurs)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+
+        class LASTINPUTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wt.UINT), ("dwTime", wt.DWORD)]
+        li = LASTINPUTINFO()
+        li.cbSize = ctypes.sizeof(li)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li)):
+            return None
+        return ((ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) / 1000.0
+    except Exception:
+        return None
+
+
 # --------------------------------------------------------------------------- #
 # Terrain : chaque écran est un segment de sol (son bord bas, sans la barre
 # des tâches). Les pets marchent d'un segment à l'autre, tombent sur un sol
@@ -1107,6 +1157,8 @@ class Pet(QWidget):
     def emit(self, kind, n, x=None, y=None, spread=12):
         x = W / 2 if x is None else x
         y = GROUND - 50 if y is None else y
+        if getattr(self.world, "eco", False):              # mode éco : moitié moins, plafonnées
+            n = min((n + 1) // 2, ECO_PARTICLES - len(self.particles))
         for _ in range(n):
             pt = dict(k=kind, x=x + rnd(-spread, spread), y=y + rnd(-spread / 2, spread / 2),
                       age=0.0, s=rnd(0.8, 1.2), ph=rnd(0, 6))
@@ -5712,7 +5764,7 @@ class FanMeet:
     def tick(self, dt):
         w = self.w
         if not self.active:
-            if self.surprise and dt > 0:
+            if self.surprise and dt > 0 and not w.eco:     # mode éco : visites sur demande
                 self.visit_cd -= dt
                 if self.visit_cd <= 0:
                     self.visit_cd = rnd(5400, 10800)
@@ -6609,6 +6661,13 @@ class World:
         if self.mode not in MODES:
             self.mode = DEFAULT_MODE
         self.hunt_enabled = self.settings.value("hunt", True, type=bool)
+        self.eco_pref = self.settings.value("eco", DEFAULT_ECO)
+        if self.eco_pref not in ECO_MODES:
+            self.eco_pref = DEFAULT_ECO
+        self.on_batt = on_battery() if not headless else False
+        self.eco = self.eco_pref == "on" or (self.eco_pref == "auto" and self.on_batt)
+        self.power_check = ECO_POWER_CHECK
+        self.dozed = False
         self.autostart_msg = None
         if sys.platform == "win32" and not headless:
             if not self.settings.value("autostart_init", False, type=bool):
@@ -6723,8 +6782,10 @@ class World:
 
     # ---------- boucle ----------
     def step(self):
-        dt = min(self.clock.restart() / 1000.0, 0.1)
+        # en mode éco les images sont plus espacées : la simulation avance par pas de 0,1 s au plus
+        dt = min(self.clock.restart() / 1000.0, 0.3 if self.eco else 0.1)
         self.now += dt
+        self.eco_tick(dt)
         self.fs_check -= dt
         if self.fs_check <= 0:
             self.fs_check = 1.5
@@ -6743,9 +6804,12 @@ class World:
                 for p in self.everyone():
                     p.setVisible(self.visible and not p.gone)
                 self.ensure_props()
+        fps_active, fps_sleep = (ECO_FPS_ACTIVE, ECO_FPS_SLEEP) if self.eco else (FPS_ACTIVE, FPS_SLEEP)
+        if self.eco and self.user_idle() >= ECO_IDLE:
+            fps_active = ECO_FPS_IDLE
         want = 500 if self.paused else 1000 // (
-            FPS_SLEEP if all(p.state == "sleep" or not p.active() for p in self.everyone())
-            and not self.shots and self.family.scene is None else FPS_ACTIVE)
+            fps_sleep if all(p.state == "sleep" or not p.active() for p in self.everyone())
+            and not self.shots and self.family.scene is None else fps_active)
         if want != self.interval:
             self.interval = want
             self.timer.setInterval(want)
@@ -6767,7 +6831,51 @@ class World:
             self.last_cursor, self.cursor_still = cur, 0.0
         else:
             self.cursor_still += dt
+        while dt > 0.1:
+            self.advance(0.1)
+            dt -= 0.1
         self.advance(dt)
+
+    # ---------- mode éco ----------
+    def user_idle(self):
+        idle = input_idle_seconds()
+        return self.cursor_still if idle is None else idle
+
+    def eco_tick(self, dt):
+        if not self.headless:
+            self.power_check -= dt
+            if self.power_check <= 0:
+                self.power_check = ECO_POWER_CHECK
+                self.on_batt = on_battery()
+        want = self.eco_pref == "on" or (self.eco_pref == "auto" and self.on_batt)
+        if want != self.eco:
+            self.eco = want
+            if self.visible and not self.paused:
+                p = random.choice(self.pets)
+                p.say("Mode éco : on fait des économies !" if want else "Fin du mode éco, à fond !", 2.4)
+        if not self.eco:
+            self.dozed = False
+            return
+        idle = self.user_idle()
+        if idle >= ECO_DOZE:
+            # personne devant l'écran : le duo fait la sieste (images très espacées)
+            if (self.role is None and self.duo is None and not self.family.demo
+                    and not self.fanmeet.active and self.family.scene is None):
+                for p in self.pets:
+                    if p.state in ("idle", "walk") and p.grounded() and not p.busy and not p.duty:
+                        p.sleep(rnd(90, 180))
+                        self.dozed = True
+        elif self.dozed and idle < 2:
+            self.dozed = False
+            for p in self.pets:
+                p.wake("Te revoilà !")
+
+    def set_eco(self, k):
+        self.eco_pref = k
+        self.settings.setValue("eco", k)
+        if not self.headless:
+            self.on_batt = on_battery()
+        self.eco_tick(0.0)
 
     def advance(self, dt):
         pdt = dt
@@ -6842,7 +6950,8 @@ class World:
     # ---------- liaison entre instances ----------
     def link_tick(self, dt):
         self.link_acc += dt
-        if self.link_acc < 1.0 / LINK_HZ:
+        hz = ECO_LINK_HZ if self.eco and not self.link.peers else LINK_HZ
+        if self.link_acc < 1.0 / hz:
             return
         self.link_acc = 0.0
         arrived, gone = self.link.poll()
@@ -8423,6 +8532,11 @@ class World:
         radio(rhythm, (("court", "Court — une vie ≈ 3 jours de bureau"), ("normal", "Normal — une vie ≈ 1 semaine"),
                        ("long", "Long — une vie ≈ 1 mois")),
               self.settings.value("life_scale", "normal"), self.family.set_scale)
+        eco = cfg.addMenu("🍃 Mode éco")
+        eco.setToolTipsVisible(True)
+        eco.setToolTip("Moins d'images par seconde, moins de particules, sieste quand tu t'absentes, "
+                       "pas de visite surprise d'idoles.")
+        radio(eco, list(ECO_MODES.items()), self.eco_pref, self.set_eco)
         cfg.addSeparator()
         self.hunt_act = check(cfg, "🎯 Mode chasse entre instances", self.hunt_enabled, self.toggle_hunt,
                               "Lance le script une deuxième fois : la première instance devient la Garde, "
@@ -8461,6 +8575,8 @@ class World:
             bits.append("%d habitant%s" % (f.population(), "s" if f.population() > 1 else ""))
         segs = len(self.terrain.segs)
         bits.append("%d écran%s" % (segs, "s" if segs > 1 else ""))
+        if self.eco:
+            bits.append("🍃 éco")
         if self.duo and self.duo["kind"] == "war":
             bits.append("bataille !")
         return " · ".join(bits)
@@ -8523,6 +8639,11 @@ class World:
         line("Instances : %d — %s%s" % (n, role, " (arbitre)" if self.is_arbiter() and n > 1 else ""))
         line("Écrans : %d · coffres : %d · ouverts : %d" % (len(self.terrain.segs), len(self.chest_list()), self.opened))
         line("Humeur : %s" % self.cfg["label"])
+        if self.eco:
+            why = "batterie" if self.eco_pref == "auto" else "toujours"
+            line("Mode éco : actif (%s) · %d images/s au plus" % (why, ECO_FPS_ACTIVE))
+        else:
+            line("Mode éco : %s" % ("en attente de la batterie" if self.eco_pref == "auto" else "désactivé"))
         f = self.family
         if f.active:
             sm.addSeparator()
