@@ -1,9 +1,19 @@
 name: Build Windows exe
 
 on:
+  push:
+    branches: ["**"]
+    paths-ignore:
+      - "**.md"
+      - "feed.json"
+  pull_request:
   release:
     types: [published]
   workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
 
 permissions:
   contents: write
@@ -31,8 +41,9 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: H13risDesktopPets-windows
+          name: H13risDesktopPets-windows-${{ github.sha }}
           path: dist/H13risDesktopPets.exe
+          retention-days: 30
 
       - name: Attach to release
         if: github.event_name == 'release'
