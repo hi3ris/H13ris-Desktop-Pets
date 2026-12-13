@@ -136,12 +136,17 @@ for p in f.people:
     p.age = 15.0
 set_time(17.0, day=24)
 f.assign_duties(force=True)
-t = 0
-while (f.scene is not None or f.queue) and t < 300:
-    run(0.5)
-    t += 0.5
-f.visitor_cd = 5.0
-run(30)
+run(1)                                   # les anniversaires (15 ans) se déclenchent ici
+for attempt in range(10):
+    t = 0
+    while (f.scene is not None or f.queue) and t < 300:   # pas de visite pendant une fête
+        run(0.5)
+        t += 0.5
+    f.visitor_cd = 0.5
+    run(2)
+    if any(p.visitor for p in f.people):
+        break
+run(28)
 vis = [p for p in f.people if p.visitor]
 print("visiteur naturel :", [(p.name, p.stage) for p in vis], "| population", f.population())
 assert vis
