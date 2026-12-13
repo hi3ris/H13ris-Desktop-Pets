@@ -3,11 +3,11 @@ import os, sys, shutil, tempfile, random
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import isolate  # noqa: F401  (réglages, village et liaison jetables)
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import QSettings
 app = QApplication(sys.argv)
-QSettings("H13ris", "DesktopPets").clear()
+hp.app_settings().clear()
 random.seed(3)
 IDLE = [0.0]
 hp.input_idle_seconds = lambda: IDLE[0]
@@ -88,7 +88,7 @@ assert not w.fanmeet.active
 
 # 7. réglage manuel, enregistré
 w.set_eco("off")
-assert not w.eco and QSettings("H13ris", "DesktopPets").value("eco") == "off"
+assert not w.eco and hp.app_settings().value("eco") == "off"
 count[0] = 0
 run(3)
 assert count[0] >= 25, count[0]               # ≈ 10/s à 30 images/s

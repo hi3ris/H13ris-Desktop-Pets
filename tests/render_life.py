@@ -2,13 +2,14 @@ import os, sys, random, shutil, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
+import isolate  # noqa: F401  (réglages, village et liaison jetables)
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QPixmap, QPainter, QColor, QFont
-from PyQt6.QtCore import QRectF, Qt, QSettings
+from PyQt6.QtCore import QRectF, Qt
 app = QApplication(sys.argv)
 random.seed(11)
-QSettings("H13ris", "DesktopPets").clear()
+hp.app_settings().clear()
 w = hp.World(app, headless=True)
 f = w.family
 a, b = w.pets

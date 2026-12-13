@@ -3,11 +3,11 @@ import os, sys, json, types, shutil, tempfile, random
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import isolate  # noqa: F401  (réglages, village et liaison jetables)
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication, QMenu
-from PyQt6.QtCore import QSettings
 app = QApplication(sys.argv)
-QSettings("H13ris", "DesktopPets").clear()
+hp.app_settings().clear()
 random.seed(2)
 opened = []
 hp.webbrowser = types.SimpleNamespace(open=lambda u, *a, **k: opened.append(u))

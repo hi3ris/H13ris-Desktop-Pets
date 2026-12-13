@@ -1,12 +1,12 @@
 import os, sys, random, time, collections
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import isolate  # noqa: F401  (réglages, village et liaison jetables)
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import QSettings
 
 app = QApplication(sys.argv)
-QSettings("H13ris", "DesktopPets").clear()
+hp.app_settings().clear()
 random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 7)
 
 # terrain simulé : A (gauche), B (droite, plus bas = écran plus grand), C (sous A, inaccessible à pied)

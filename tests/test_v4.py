@@ -1,12 +1,12 @@
 import os, sys, random, time, collections
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import isolate  # noqa: F401  (réglages, village et liaison jetables)
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import QSettings
 
 app = QApplication(sys.argv)
-QSettings("H13ris", "DesktopPets").clear()
+hp.app_settings().clear()
 seed = int(sys.argv[1]) if len(sys.argv) > 1 else 5
 random.seed(seed)
 FAKE = [hp.Seg(0, 1920, 1040, 0, "A"), hp.Seg(1920, 4480, 1400, 0, "B"), hp.Seg(0, 1920, 2160, 1080, "C")]
