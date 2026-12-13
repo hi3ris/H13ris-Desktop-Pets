@@ -757,6 +757,178 @@ def input_idle_seconds():
         return None
 
 
+def window_rects():
+    """Windows : fenêtres visibles des autres applications, de la plus haute (ordre Z) à la plus basse.
+
+    Renvoie [(hwnd, gauche, haut, droite, bas), ...] en coordonnées Qt (pixels logiques)."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+        u, dwm = ctypes.windll.user32, ctypes.windll.dwmapi
+        me = os.getpid()
+        raw = []
+        proc_t = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+        def cb(hwnd, _):
+            try:
+                if not u.IsWindowVisible(hwnd) or u.IsIconic(hwnd) or u.IsZoomed(hwnd):
+                    return True
+                if u.GetWindowTextLengthW(hwnd) == 0 or u.GetWindowLongW(hwnd, -20) & 0x80:   # WS_EX_TOOLWINDOW
+                    return True
+                cloaked = ctypes.c_int(0)                     # fenêtres UWP cachées / autres bureaux
+                dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)
+                if cloaked.value:
+                    return True
+                pid = wt.DWORD()
+                u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value == me:
+                    return True
+                r = wt.RECT()                                 # sans les bordures invisibles de Windows 10/11
+                if dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:
+                    u.GetWindowRect(hwnd, ctypes.byref(r))
+                if r.right - r.left > 40 and r.bottom - r.top > 40:
+                    raw.append((int(hwnd or 0), r.left, r.top, r.right, r.bottom))
+            except Exception:
+                pass
+            return len(raw) < 40
+
+        u.EnumWindows(proc_t(cb), 0)
+    except Exception:
+        return []
+    # pixels physiques -> pixels logiques de Qt (l'origine de chaque écran est conservée)
+    scr = []
+    for s in QGuiApplication.screens():
+        g, k = s.geometry(), s.devicePixelRatio() or 1.0
+        scr.append((g.x(), g.y(), g.width() * k, g.height() * k, k))
+
+    def logical(x, y):
+        for ox, oy, nw, nh, k in scr:
+            if ox <= x < ox + nw and oy <= y < oy + nh:
+                return ox + (x - ox) / k, oy + (y - oy) / k
+        return float(x), float(y)
+
+    out = []
+    for hwnd, l, t, r, b in raw:
+        lx, ty = logical(l, t)
+        rx, by = logical(max(l, r - 1), max(t, b - 1))
+        out.append((hwnd, lx, ty, rx + 1, by + 1))
+    return out
+
+
+def app_settings():
+    """Réglages et village (registre sous Windows). H13RIS_SETTINGS_DIR : fichier .ini à part (tests)."""
+    d = os.environ.get("H13RIS_SETTINGS_DIR")
+    if d:
+        os.makedirs(d, exist_ok=True)
+        return QSettings(os.path.join(d, "DesktopPets.ini"), QSettings.Format.IniFormat)
+    return QSettings("H13ris", "DesktopPets")
+
+
+# --------------------------------------------------------------------------- #
+# Dossier de données (journal d'erreurs, sauvegardes du village)
+# --------------------------------------------------------------------------- #
+LOG_MAX = 256 * 1024       # taille max du journal avant rotation
+LOG_KEEP = 3               # anciens journaux conservés
+
+
+def data_dir():
+    base = os.environ.get("H13RIS_DATA_DIR")
+    if not base:
+        if sys.platform == "win32":
+            base = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "H13risDesktopPets")
+        else:
+            base = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                                "H13risDesktopPets")
+    try:
+        os.makedirs(base, exist_ok=True)
+    except OSError:
+        base = os.path.join(tempfile.gettempdir(), "H13risDesktopPets")
+        os.makedirs(base, exist_ok=True)
+    return base
+
+
+class ErrorLog:
+    """Journal d'erreurs : toute exception non rattrapée est écrite (sans faire planter les pets).
+
+    Une même erreur qui se répète à chaque image n'est écrite qu'une fois par minute."""
+
+    def __init__(self, path=None):
+        self._path = path
+        self.seen = {}
+        self.count = 0
+        self._prev_hook = None
+
+    @property
+    def path(self):
+        if self._path is None:
+            self._path = os.path.join(data_dir(), "erreurs.log")
+        return self._path
+
+    def write(self, text):
+        p = self.path
+        try:
+            if os.path.exists(p) and os.path.getsize(p) > LOG_MAX:
+                for i in range(LOG_KEEP, 1, -1):
+                    if os.path.exists("%s.%d" % (p, i - 1)):
+                        os.replace("%s.%d" % (p, i - 1), "%s.%d" % (p, i))
+                os.replace(p, p + ".1")
+            with open(p, "a", encoding="utf-8") as f:
+                f.write(text if text.endswith("\n") else text + "\n")
+        except OSError:
+            pass
+
+    def info(self, msg):
+        self.write("%s  INFO  %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+
+    def exception(self, etype, value, tb, where=""):
+        import traceback
+        lines = traceback.format_exception(etype, value, tb)
+        key = "".join(lines[-3:])
+        now = time.monotonic()
+        last = self.seen.get(key)
+        self.count += 1
+        if last is not None and now - last[0] < 60:
+            last[1] += 1
+            return
+        repeats = last[1] if last else 0
+        self.seen[key] = [now, 0]
+        head = "%s  ERREUR%s (v%s)%s" % (time.strftime("%Y-%m-%d %H:%M:%S"), " " + where if where else "",
+                                         APP_VERSION,
+                                         "  [+%d répétitions]" % repeats if repeats else "")
+        self.write(head + "\n" + "".join(lines))
+
+    def hook(self, etype, value, tb):
+        if issubclass(etype, KeyboardInterrupt):
+            return (self._prev_hook or sys.__excepthook__)(etype, value, tb)
+        self.exception(etype, value, tb)
+        try:                                                  # garder une trace en console aussi
+            sys.__excepthook__(etype, value, tb)
+        except Exception:
+            pass
+
+    def install(self):
+        self._prev_hook = sys.excepthook
+        sys.excepthook = self.hook                            # PyQt6 ne plante plus sur une erreur de slot
+        try:
+            import threading
+            threading.excepthook = lambda a: self.exception(a.exc_type, a.exc_value, a.exc_traceback, "(thread)")
+        except Exception:
+            pass
+        return self
+
+    def tail(self, n=40):
+        try:
+            with open(self.path, encoding="utf-8", errors="replace") as f:
+                return f.readlines()[-n:]
+        except OSError:
+            return []
+
+
+ERRORS = ErrorLog()                                          # installé par main()
+
+
 # --------------------------------------------------------------------------- #
 # Terrain : chaque écran est un segment de sol (son bord bas, sans la barre
 # des tâches). Les pets marchent d'un segment à l'autre, tombent sur un sol
@@ -764,10 +936,15 @@ def input_idle_seconds():
 # pour rejoindre un segment inaccessible à pied.
 # --------------------------------------------------------------------------- #
 class Seg:
-    __slots__ = ("x0", "x1", "yb", "top", "name", "idx")
+    __slots__ = ("x0", "x1", "yb", "top", "name", "idx", "hwnd", "wx", "host")
 
-    def __init__(self, x0, x1, yb, top, name="", idx=0):
+    def __init__(self, x0, x1, yb, top, name="", idx=0, hwnd=None, wx=0.0, host=None):
         self.x0, self.x1, self.yb, self.top, self.name, self.idx = x0, x1, yb, top, name, idx
+        self.hwnd, self.wx, self.host = hwnd, wx, host      # haut d'une fenêtre : hwnd, bord gauche, écran
+
+    @property
+    def is_window(self):
+        return self.hwnd is not None
 
     @property
     def width(self):
@@ -777,16 +954,68 @@ class Seg:
         return self.x0 + m <= cx <= self.x1 - m
 
     def __repr__(self):
-        return "Seg(%d..%d, sol %d)" % (self.x0, self.x1, self.yb)
+        return "Seg(%d..%d, %s %d)" % (self.x0, self.x1, "fenêtre" if self.hwnd is not None else "sol", self.yb)
 
 
 class Terrain:
     MARGIN = 36              # le corps (±34 px) reste sur l'écran
 
+    PLAT_MIN = 150           # largeur visible minimale d'un haut de fenêtre pour y marcher
+    PLAT_HEAD = 110          # place au-dessus de la fenêtre (le corps doit rester sur l'écran)
+    PLAT_MAX = 16
+
     def __init__(self, fake=None):
         self.segs = []
+        self.plats = []          # hauts des fenêtres ouvertes (plateformes mobiles)
         self.reach = {}
         self.refresh(fake)
+
+    def floors(self):
+        return self.segs + self.plats if self.plats else self.segs
+
+    def set_windows(self, rects):
+        """rects : [(hwnd, gauche, haut, droite, bas), ...] de la plus haute à la plus basse (ordre Z).
+
+        Garde la partie visible la plus large du bord haut de chaque fenêtre (non recouverte par
+        une fenêtre au-dessus), si elle est assez large et qu'il y a de la place au-dessus."""
+        plats, above = [], []
+        for hwnd, l, t, r, b in rects:
+            host = None
+            for sg in self.segs:
+                if sg.x0 <= (l + r) / 2 <= sg.x1 and sg.top <= t <= sg.yb:
+                    host = sg
+                    break
+            ok = (host is not None and t >= host.top + self.PLAT_HEAD and t <= host.yb - 60)
+            if ok:
+                spans = [(max(l, host.x0), min(r, host.x1))]
+                for (al, at, ar, ab) in above:                # retirer ce qui est caché
+                    if at <= t + 2 <= ab:
+                        nxt = []
+                        for x0, x1 in spans:
+                            if ar <= x0 or al >= x1:
+                                nxt.append((x0, x1))
+                                continue
+                            if al > x0:
+                                nxt.append((x0, al))
+                            if ar < x1:
+                                nxt.append((ar, x1))
+                        spans = nxt
+                if spans:
+                    x0, x1 = max(spans, key=lambda sp: sp[1] - sp[0])
+                    if x1 - x0 >= self.PLAT_MIN:
+                        plats.append(Seg(x0, x1, t, host.top, "fenêtre", idx=-1 - len(plats),
+                                         hwnd=hwnd, wx=l, host=host.idx))
+            above.append((l, t, r, b))
+            if len(plats) >= self.PLAT_MAX:
+                break
+        self.plats = plats
+        return plats
+
+    def plat_for(self, hwnd):
+        for pl in self.plats:
+            if pl.hwnd == hwnd:
+                return pl
+        return None
 
     def refresh(self, fake=None):
         segs = []
@@ -834,7 +1063,7 @@ class Terrain:
     def ground_at(self, cx, fy, tol=3):
         """Sol le plus proche sous (ou au niveau de) des pieds en (cx, fy)."""
         best = None
-        for s in self.segs:
+        for s in self.floors():
             if s.x0 <= cx <= s.x1 and s.yb >= fy - tol and (best is None or s.yb < best.yb):
                 best = s
         return best
@@ -842,7 +1071,7 @@ class Terrain:
     def ledge_at(self, cx, fy, tol=3):
         """Sol plus haut, atteignable d'un saut, contenant cx."""
         best = None
-        for s in self.segs:
+        for s in self.floors():
             if s.x0 <= cx <= s.x1 and fy - MAX_HOP <= s.yb < fy - tol and (best is None or s.yb > best.yb):
                 best = s
         return best
@@ -885,6 +1114,14 @@ class Terrain:
     def reachable(self, a, b):
         if a is None or b is None:
             return True
+        if a.host is not None:                                 # du haut d'une fenêtre : on saute en bas
+            a = self.segs[a.host] if a.host < len(self.segs) else None
+            if a is None:
+                return True
+        if b.host is not None:
+            b = self.segs[b.host] if b.host < len(self.segs) else None
+            if b is None:
+                return True
         return b.idx in self.reach.get(a.idx, {a.idx})
 
     def clamp_x(self, cx, seg=None):
@@ -1004,6 +1241,7 @@ class Pet(QWidget):
         self.hp, self.hp_show = 100.0, 0.0
         self.hurt = self.attack_t = 0.0
         self.mood = None                        # war / hunt / scared
+        self.berserk = False                    # guerre totale : aura de rage
         self.role = None                        # hunter / prey / None
         self.pending_ko = False
         self.floaters = []
@@ -1874,6 +2112,16 @@ class Pet(QWidget):
         sx *= self.size
         sy *= self.size
 
+        if self.berserk and st not in ("ko", "ghost"):             # aura de rage (guerre totale)
+            pulse = 0.5 + 0.5 * math.sin(self.t * 9)
+            r = (48 + 6 * pulse) * self.size
+            g = QRadialGradient(QPointF(cx, GROUND - 38 * self.size), r)
+            g.setColorAt(0.0, QColor(255, 60, 30, int(90 + 50 * pulse)))
+            g.setColorAt(0.6, QColor(255, 30, 20, int(45 + 30 * pulse)))
+            g.setColorAt(1.0, QColor(255, 0, 0, 0))
+            p.setPen(NO_PEN)
+            p.setBrush(g)
+            p.drawEllipse(QPointF(cx + shx, GROUND - 38 * self.size + shy), r * 1.05, r)
         p.save()
         p.translate(cx + shx, GROUND - bob + shy)
         if st == "drag":
@@ -5070,6 +5318,223 @@ h1{font-weight:700;margin:0 0 4px}h2{margin-top:32px;border-bottom:1px solid #3a
 
 
 # --------------------------------------------------------------------------- #
+# Sauvegardes du village : copies tournantes (JSON) + exporter / importer
+# --------------------------------------------------------------------------- #
+BACKUP_KEEP = 10                 # copies automatiques conservées
+BACKUP_EVERY = 6 * 3600          # s entre deux copies automatiques
+BACKUP_SKIP = ("autostart_init", "feed_cache", "announce_seen")
+BACKUP_FORMAT = "h13ris-village"
+
+
+class Backups:
+    def __init__(self, world):
+        self.w = world
+        self.check_t = 90.0                      # première vérification peu après le lancement
+        self.last_error = None
+
+    @property
+    def folder(self):
+        d = os.path.join(data_dir(), "sauvegardes")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    # ---------- contenu ----------
+    def snapshot(self):
+        fam = self.w.family
+        if fam.active:
+            fam.save()                                         # écrire l'état courant d'abord
+        st = self.w.settings
+        values = {}
+        for k in st.allKeys():
+            if k in BACKUP_SKIP:
+                continue
+            v = st.value(k)
+            if not isinstance(v, (str, int, float, bool)) and v is not None:
+                v = str(v)
+            values[k] = v
+        try:
+            people = [p.get("name") for p in json.loads(values.get("people") or "[]")]
+        except (TypeError, ValueError):
+            people = []
+        return dict(format=BACKUP_FORMAT, version=APP_VERSION,
+                    date=datetime.datetime.now().isoformat(timespec="seconds"),
+                    habitants=people, settings=values)
+
+    @staticmethod
+    def read(path):
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or data.get("format") != BACKUP_FORMAT \
+                or not isinstance(data.get("settings"), dict):
+            raise ValueError("ce fichier n'est pas une sauvegarde du village")
+        json.loads(data["settings"].get("people") or "[]")    # habitants lisibles ?
+        return data
+
+    @staticmethod
+    def write(path, data):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, path)
+
+    # ---------- copies tournantes ----------
+    def files(self):
+        try:
+            names = [n for n in os.listdir(self.folder) if n.startswith("village-") and n.endswith(".json")]
+        except OSError:
+            return []
+        return [os.path.join(self.folder, n) for n in sorted(names, reverse=True)]
+
+    def backup(self, tag="auto"):
+        """Copie datée du village ; les plus anciennes au-delà de BACKUP_KEEP sont supprimées."""
+        if not self.w.family.active or self.w.family.demo:
+            return None
+        try:
+            stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+            path = os.path.join(self.folder, "village-%s-%s.json" % (stamp, tag))
+            self.write(path, self.snapshot())
+            autos = [f for f in self.files()]
+            for old in autos[BACKUP_KEEP:]:
+                os.remove(old)
+            return path
+        except (OSError, TypeError, ValueError) as e:
+            self.last_error = str(e)
+            ERRORS.info("sauvegarde impossible : %s" % e)
+            return None
+
+    def tick(self, dt):
+        self.check_t -= dt
+        if self.check_t > 0:
+            return
+        self.check_t = 600.0
+        files = self.files()
+        try:
+            age = time.time() - os.path.getmtime(files[0]) if files else None
+        except OSError:
+            age = None
+        if age is None or age >= BACKUP_EVERY:
+            self.backup()
+
+    # ---------- exporter / importer ----------
+    def export_to(self, path):
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        self.write(path, self.snapshot())
+        return path
+
+    def import_from(self, path):
+        """Remplace le village par celui du fichier (le village actuel est d'abord sauvegardé)."""
+        data = self.read(path)
+        w, fam = self.w, self.w.family
+        if fam.demo:
+            fam.stop_demo(msg=False)
+        self.backup("avant-import")
+        w.cancel_duo()
+        if w.war.active:
+            w.war.stop(quiet=True)
+        st = w.settings
+        for k, v in data["settings"].items():
+            if k not in BACKUP_SKIP:
+                st.setValue(k, v)
+        st.sync()
+        if fam.active:
+            fam.clear_cast()
+            fam.hours = float(st.value("hours", 0.0))
+            fam.last_birth = float(st.value("last_birth", 0.0))
+            fam.visitor_cd = float(st.value("visitor_cd", 1800.0))
+            fam.scale = LIFE_SCALES.get(st.value("life_scale", "normal"), 1.0)
+            fam.death_mode = st.value("death_mode", "lune")
+            fam.decor_on = st.value("decor", True, type=bool)
+            for p in w.pets:
+                saved = str(st.value("persona_" + p.name, "") or "")
+                p.persona = [x for x in saved.split(",") if x in PERSONAS] or p.persona
+            fam.load()
+            fam.assign_duties(force=True)
+            fam.log("fete", "Le village a été restauré depuis une sauvegarde.", toast=False)
+        return len(fam.alive())
+
+    def fill_menu(self, m):
+        m.clear()
+        w = self.w
+        ok = w.family.active
+        m.addAction("💾 Sauvegarder maintenant").triggered.connect(lambda: self.ui_backup())
+        m.addAction("📤 Exporter le village…").triggered.connect(lambda: self.ui_export())
+        imp = m.addAction("📥 Importer un village…")
+        imp.triggered.connect(lambda: self.ui_import())
+        imp.setEnabled(ok)
+        files = self.files()
+        rest = m.addMenu("⏪ Restaurer une sauvegarde")
+        rest.setEnabled(ok and bool(files))
+        for f in files:
+            label = os.path.basename(f)[8:-5]
+            try:
+                d = datetime.datetime.strptime(label[:15], "%Y%m%d-%H%M%S")
+                label = d.strftime("%d/%m %H:%M") + ("  (avant import)" if "avant-import" in label else "")
+            except ValueError:
+                pass
+            rest.addAction(label).triggered.connect(lambda _=False, f=f: self.ui_import(f))
+        m.addSeparator()
+        m.addAction("📂 Ouvrir le dossier des sauvegardes").triggered.connect(
+            lambda: open_path(self.folder))
+        m.addAction("Copies automatiques : toutes les 6 h, %d gardées" % BACKUP_KEEP).setEnabled(False)
+
+    # ---------- dialogues (application réelle seulement) ----------
+    def notify(self, text):
+        p = random.choice([q for q in self.w.pets if q.active()] or self.w.pets)
+        p.say(text, 2.6)
+
+    def ui_backup(self):
+        path = self.backup("manuel")
+        self.notify("Village sauvegardé !" if path else "Sauvegarde impossible...")
+
+    def ui_export(self):
+        from PyQt6.QtWidgets import QFileDialog
+        name = "village-h13ris-%s.json" % datetime.date.today().isoformat()
+        path, _ = QFileDialog.getSaveFileName(None, "Exporter le village", os.path.join(os.path.expanduser("~"), name),
+                                              "Sauvegarde du village (*.json)")
+        if path:
+            try:
+                self.export_to(path)
+                self.notify("Village exporté !")
+            except OSError as e:
+                ERRORS.info("export impossible : %s" % e)
+                self.notify("Export impossible...")
+
+    def ui_import(self, path=None):
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(None, "Importer un village", os.path.expanduser("~"),
+                                                  "Sauvegarde du village (*.json)")
+            if not path:
+                return
+        try:
+            data = self.read(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(None, "Importer un village", "Fichier illisible : %s" % e)
+            return
+        who = ", ".join(data.get("habitants") or []) or "aucun habitant"
+        if QMessageBox.question(None, "Importer un village",
+                                "Remplacer le village actuel par celui du %s ?\n\nHabitants : %s\n\n"
+                                "Le village actuel est sauvegardé avant (menu Sauvegardes)."
+                                % (str(data.get("date", "?")).replace("T", " à "), who)) \
+                != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            n = self.import_from(path)
+            self.notify("Village restauré : %d habitant%s !" % (n, "s" if n > 1 else ""))
+        except Exception as e:
+            ERRORS.exception(type(e), e, e.__traceback__, "(import)")
+            QMessageBox.warning(None, "Importer un village", "Import impossible : %s" % e)
+
+
+def open_path(path):
+    """Ouvre un fichier ou un dossier avec l'application par défaut."""
+    from PyQt6.QtCore import QUrl
+    from PyQt6.QtGui import QDesktopServices
+    QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
+# --------------------------------------------------------------------------- #
 # Fan meeting : un groupe d'idoles (fictif) passe sur le bureau. Les démons et
 # tout le village deviennent des fans surexcités : cris, photos, selfies,
 # autographes, cœurs, évanouissements, larmes de joie, fanchant, chorégraphie.
@@ -6634,6 +7099,732 @@ class Online:
 # --------------------------------------------------------------------------- #
 # Le monde : boucle unique, cerveau du duo, coffres, liaison, chasse.
 # --------------------------------------------------------------------------- #
+# --------------------------------------------------------------------------- #
+# Jouets : friandises à donner, balle à lancer (attrape-la, lance-la : ils courent)
+# --------------------------------------------------------------------------- #
+BALL_R = 15
+BALL_BOX = 48
+BALL_PLAY = 30.0          # s pendant lesquels la balle les intéresse après un lancer
+SNACK_BOX = 44
+SNACKS = ("cookie", "donut", "part_gateau", "bonbon")
+FEED_LINES = ["Miam !", "Trop bon !", "Encore !", "*crunch crunch*", "Merci H13ris !", "Délicieux !"]
+BALL_LINES = ["Balle !!", "À moi !", "Je l'ai !", "Passe !", "BUT !", "Lance encore !"]
+
+
+class Ball(QWidget):
+    """Balle de plage : on l'attrape et on la lance à la souris ; elle rebondit sur les écrans et les fenêtres."""
+
+    def __init__(self, world, x, y, vx=0.0, vy=0.0):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint
+                         | Qt.WindowType.Tool
+                         | Qt.WindowType.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setFixedSize(BALL_BOX, BALL_BOX)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.world = world
+        self.x, self.y, self.vx, self.vy = x, y, vx, vy
+        self.spin = 0.0
+        self.on_ground = False
+        self.drag_off = None
+        self.hist = []
+        self.idle_t = 0.0
+        self.place()
+        if world.visible and not world.paused:
+            self.show()
+
+    def bottom(self):
+        return self.y + BALL_R
+
+    def place(self):
+        self.move(int(self.x - BALL_BOX / 2), int(self.y - BALL_BOX / 2))
+        self.update()
+
+    def kick(self, vx, vy):
+        self.vx, self.vy, self.on_ground = vx, vy, False
+
+    def step(self, dt):
+        if self.drag_off is not None or dt <= 0:
+            return
+        T = self.world.terrain
+        prev_b = self.bottom()
+        if not self.on_ground or T.ground_at(self.x, prev_b, tol=2) is None \
+                or abs(T.ground_at(self.x, prev_b, tol=2).yb - prev_b) > 2:
+            self.on_ground = False
+            self.vy += GRAVITY * 0.75 * dt
+        self.x += self.vx * dt
+        self.y += self.vy * dt
+        lo, hi = T.x0 + BALL_R, T.x1 - BALL_R
+        if self.x < lo or self.x > hi:
+            self.x = max(lo, min(hi, self.x))
+            self.vx = -self.vx * 0.7
+        top = T.sky(self.x, self.y)[0]
+        if self.y - BALL_R < top:
+            self.y, self.vy = top + BALL_R, abs(self.vy) * 0.5
+        g = T.ground_at(self.x, prev_b)
+        if g is not None and self.vy >= 0 and self.bottom() >= g.yb:
+            self.y = g.yb - BALL_R
+            if self.vy > 140:
+                self.vy = -self.vy * 0.62
+                self.vx *= 0.9
+            else:
+                self.vy, self.on_ground = 0.0, True
+        elif g is None and self.y > T.max_yb + 300:
+            seg = T.segs[0]
+            self.x, self.y, self.vx, self.vy = (seg.x0 + seg.x1) / 2, seg.top + 60, 0.0, 0.0
+        if self.on_ground:
+            self.vx *= max(0.0, 1 - 1.4 * dt)
+            if abs(self.vx) < 6:
+                self.vx = 0.0
+        self.spin += self.vx * dt / BALL_R
+        self.idle_t = self.idle_t + dt if (self.on_ground and self.vx == 0) else 0.0
+        self.place()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        c = BALL_BOX / 2
+        p.setPen(NO_PEN)
+        p.setBrush(QColor(0, 0, 0, 40))
+        p.drawEllipse(QPointF(c, c + BALL_R - 1), BALL_R * 0.8, 3)
+        p.save()
+        p.translate(c, c)
+        p.rotate(math.degrees(self.spin))
+        cols = ["#FF5A5F", "#FFD23F", "#3EC1F3", "#7BE07B", "#FF5A5F", "#B58CFF"]
+        r = BALL_R
+        for i, col in enumerate(cols):                         # quartiers de couleur
+            path = QPainterPath()
+            path.moveTo(0, 0)
+            path.arcTo(QRectF(-r, -r, 2 * r, 2 * r), i * 60, 60)
+            path.closeSubpath()
+            p.setBrush(QColor(col))
+            p.drawPath(path)
+        p.setBrush(QColor("#FFFFFF"))
+        p.drawEllipse(QPointF(0, 0), 4.2, 4.2)
+        p.restore()
+        g = QRadialGradient(QPointF(c - 5, c - 6), r * 1.2)
+        g.setColorAt(0, QColor(255, 255, 255, 150))
+        g.setColorAt(0.45, QColor(255, 255, 255, 0))
+        g.setColorAt(1, QColor(40, 20, 60, 60))
+        p.setBrush(g)
+        p.setPen(mkpen(QColor("#5B3A70"), 1.2))
+        p.drawEllipse(QPointF(c, c), r, r)
+        p.end()
+
+    # ---------- souris : attraper / lancer ----------
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            g = e.globalPosition()
+            self.drag_off = g - QPointF(self.x, self.y)
+            self.hist = [(time.monotonic(), g)]
+            self.vx = self.vy = 0.0
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        elif e.button() == Qt.MouseButton.RightButton:
+            self.world.menu.popup(e.globalPosition().toPoint())
+
+    def mouseMoveEvent(self, e):
+        if self.drag_off is None:
+            return
+        g = e.globalPosition()
+        pos = g - self.drag_off
+        self.x, self.y = pos.x(), pos.y()
+        now = time.monotonic()
+        self.hist = [h for h in self.hist if now - h[0] < 0.1] + [(now, g)]
+        self.place()
+
+    def mouseReleaseEvent(self, e):
+        if self.drag_off is None:
+            return
+        self.drag_off = None
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        vx = vy = 0.0
+        if len(self.hist) >= 2:
+            (t0, p0), (t1, p1) = self.hist[0], self.hist[-1]
+            d = max(t1 - t0, 1e-3)
+            vx, vy = (p1.x() - p0.x()) / d, (p1.y() - p0.y()) / d
+        v = math.hypot(vx, vy)
+        if v > 1800:
+            vx, vy = vx / v * 1800, vy / v * 1800
+        self.kick(vx, vy)
+        self.world.toys.on_throw()
+
+    def kill(self):
+        self.hide()
+        self.deleteLater()
+
+
+class Snack(Overlay):
+    """Friandise qui tombe du curseur et attend d'être mangée."""
+
+    def __init__(self, kind, x, y):
+        super().__init__(SNACK_BOX)
+        self.kind, self.x, self.y = kind, x, y
+        self.vy = 0.0
+        self.landed = False
+        self.seg = None
+        self.age = 0.0
+        self.eater = None
+        self.rot = rnd(-20, 20)
+        self.place()
+        self.show()
+
+    def place(self):
+        self.move(int(self.x - SNACK_BOX / 2), int(self.y - SNACK_BOX + 6))
+        self.update()
+
+    def step(self, dt, T):
+        self.age += dt
+        if self.landed:
+            return
+        prev = self.y
+        self.vy += GRAVITY * 0.6 * dt
+        self.y += self.vy * dt
+        g = T.ground_at(self.x, prev)
+        if g is not None and self.y >= g.yb:
+            self.y, self.vy, self.landed, self.seg = g.yb, 0.0, True, g
+            self.rot = 0.0
+        elif g is None and self.y > T.max_yb + 200:
+            seg = T.seg_near(self.x, T.max_yb)
+            self.y, self.landed, self.seg = seg.yb, True, seg
+        self.place()
+
+    def paint(self, p):
+        c = SNACK_BOX / 2
+        p.translate(c, SNACK_BOX - 14)
+        p.rotate(self.rot)
+        p.setPen(NO_PEN)
+        p.setBrush(QColor(0, 0, 0, 40))
+        p.drawEllipse(QPointF(0, 8), 13, 3)
+        k = self.kind
+        if k == "cookie":
+            p.setPen(mkpen(QColor("#9A6131"), 1.4))
+            p.setBrush(QColor("#E0A869"))
+            p.drawEllipse(QPointF(0, 0), 13, 11)
+            p.setPen(NO_PEN)
+            p.setBrush(QColor("#4A2A16"))
+            for dx, dy in ((-5, -3), (4, -4), (0, 3), (6, 3), (-6, 4)):
+                p.drawEllipse(QPointF(dx, dy), 1.9, 1.9)
+        elif k == "donut":
+            p.setPen(mkpen(QColor("#B07A3E"), 1.3))
+            p.setBrush(QColor("#E9B26B"))
+            p.drawEllipse(QPointF(0, 0), 14, 10)
+            p.setBrush(QColor("#FF8FC8"))
+            p.setPen(NO_PEN)
+            p.drawEllipse(QPointF(0, -1.5), 11.5, 7.5)
+            p.setBrush(QColor(255, 255, 255, 0))
+            p.setPen(mkpen(QColor("#B07A3E"), 1.2))
+            p.setBrush(QColor("#7A4A22"))
+            p.drawEllipse(QPointF(0, -1), 3.6, 2.4)
+            p.setPen(NO_PEN)
+            for i, col in enumerate(("#FFFFFF", "#7BE07B", "#3EC1F3", "#FFD23F")):
+                a = i * 1.6 + 0.4
+                p.setBrush(QColor(col))
+                p.drawRoundedRect(QRectF(math.cos(a) * 7.5 - 1.5, math.sin(a) * 4.5 - 1.5 - 1, 3.2, 1.6), 0.8, 0.8)
+        elif k == "part_gateau":
+            poly = QPolygonF([QPointF(-13, 6), QPointF(13, 6), QPointF(13, -4), QPointF(-13, -10)])
+            p.setPen(mkpen(QColor("#A8667A"), 1.3))
+            p.setBrush(QColor("#FFE4EC"))
+            p.drawPolygon(poly)
+            p.setBrush(QColor("#FF7AA8"))
+            p.drawRect(QRectF(-13, -1, 26, 3))
+            p.setPen(NO_PEN)
+            p.setBrush(QColor("#E0303F"))
+            p.drawEllipse(QPointF(-6, -11), 3.2, 3.2)
+        else:
+            p.setPen(mkpen(QColor("#7A2DB0"), 1.2))
+            p.setBrush(QColor("#B58CFF"))
+            p.drawEllipse(QPointF(0, 0), 8, 8)
+            p.setBrush(QColor("#E2D2FF"))
+            p.drawPolygon(QPolygonF([QPointF(-8, 0), QPointF(-15, -5), QPointF(-15, 5)]))
+            p.drawPolygon(QPolygonF([QPointF(8, 0), QPointF(15, -5), QPointF(15, 5)]))
+            p.setPen(mkpen(QColor("#FFFFFF"), 1.6))
+            p.drawArc(QRectF(-4, -4, 8, 8), 30 * 16, 120 * 16)
+
+
+class Toys:
+    def __init__(self, world):
+        self.w = world
+        self.ball = None
+        self.snacks = []
+        self.play_t = 0.0
+        self.chasers = []
+        self.steer_t = 0.0
+        self.fed = 0
+
+    # ---------- qui peut jouer ? ----------
+    def free(self, p):
+        w = self.w
+        return (p.active() and p.state in ("idle", "walk") and p.fly_t <= 0 and not p.busy
+                and p.duty is None and p.opening is None and p.ride_on is None and p.rider is None
+                and not p.is_idol and w.role is None and not w.war.active
+                and (p not in w.pets or w.duo is None) and not w.fanmeet.active)
+
+    def players(self):
+        return [p for p in self.w.pets + self.w.family.alive()
+                if self.free(p) and getattr(p, "stage", "adulte") != "bébé"]
+
+    def nudge(self, cands, n):
+        """Réveille l'attention des n plus proches (décision au prochain pas)."""
+        for p in cands[:n]:
+            if p.state == "sleep":
+                p.wake(None)
+            if p.state == "idle":
+                p.timer = min(p.timer, rnd(0.05, 0.4))
+
+    # ---------- friandises ----------
+    def feed(self, n=1, at_cursor=True):
+        T = self.w.terrain
+        cur = QCursor.pos()
+        made = []
+        for i in range(n):
+            if at_cursor and n == 1:
+                x, y = cur.x(), cur.y()
+            else:
+                target = random.choice(self.w.pets)
+                x = T.clamp_x(target.cx() + rnd(-260, 260))
+                top, _ = T.sky(x, target.feet())
+                y = top + rnd(10, 80)
+            s = Snack(random.choice(SNACKS), x, y)
+            s.setVisible(self.w.visible and not self.w.paused)
+            self.snacks.append(s)
+            made.append(s)
+        for p in self.w.pets:
+            if p.active() and p.state in ("idle", "walk") and random.random() < 0.6:
+                p.say(random.choice(["Oh ! À manger !", "C'est pour moi ?", "Miam en vue !"]), 1.6)
+                break
+        return made
+
+    def eat(self, p, s):
+        s.eater = None
+        if s in self.snacks:
+            self.snacks.remove(s)
+        s.kill()
+        p.hunger = min(100.0, getattr(p, "hunger", 80.0) + 35)
+        p.energy = min(100.0, p.energy + 8)
+        p.fun = min(100.0, p.fun + 6)
+        p.face_snack = None
+        p.set_expr("happy", 2.0)
+        p.emit("heart", 2, y=GROUND - 80)
+        p.emit("dust", 3, x=W / 2 + 16 * p.facing, y=GROUND - 30, spread=8)
+        p.say(random.choice(FEED_LINES), 1.8)
+        p.go_idle(rnd(1.2, 2.0))
+        self.fed += 1
+        if p in self.w.pets:
+            self.w.bond = min(100.0, self.w.bond + 0.5)
+
+    # ---------- balle ----------
+    def throw_ball(self, at_cursor=True):
+        T = self.w.terrain
+        if at_cursor:
+            cur = QCursor.pos()
+            x, y = cur.x(), cur.y()
+        else:
+            p = random.choice(self.w.pets)
+            x, y = p.cx(), p.feet() - 160
+        vx, vy = random.choice((-1, 1)) * rnd(250, 520), -rnd(250, 500)
+        if self.ball is None:
+            self.ball = Ball(self.w, T.clamp_x(x), y, vx, vy)
+        else:
+            self.ball.x, self.ball.y = T.clamp_x(x), y
+            self.ball.kick(vx, vy)
+            self.ball.setVisible(self.w.visible and not self.w.paused)
+        self.on_throw()
+        return self.ball
+
+    def put_away(self):
+        if self.ball is not None:
+            self.ball.kill()
+            self.ball = None
+        self.chasers, self.play_t = [], 0.0
+
+    def on_throw(self):
+        self.play_t = BALL_PLAY
+        b = self.ball
+        cands = sorted(self.players(), key=lambda q: abs(q.cx() - b.x))
+        self.nudge(cands, 3)
+        if cands and random.random() < 0.7:
+            cands[0].say(random.choice(BALL_LINES[:3]), 1.2)
+
+    # ---------- cerveau ----------
+    def decide(self, p):
+        """Appelé quand p cherche quoi faire : friandise ou balle ? (True = occupé)."""
+        if not self.free(p) or getattr(p, "stage", "adulte") == "bébé":
+            return False
+        T = self.w.terrain
+        free_snacks = [s for s in self.snacks if s.landed and (s.eater is None or s.eater is p)]
+        if free_snacks:
+            s = min(free_snacks, key=lambda s: abs(s.x - p.cx()) + abs(s.y - p.feet()))
+            s.eater = p                                         # on a toujours faim d'une friandise
+            if abs(s.x - p.cx()) < 24 and abs(s.y - p.feet()) < 8:
+                self.eat(p, s)
+            else:
+                p.go_to(s.x, s.seg, RUN_SPEED * 0.8)
+            return True
+        b = self.ball
+        if b is not None and self.play_t > 0 and p.fun < 99.5 and (p in self.chasers or len(self.chasers) < 3):
+            if p not in self.chasers:
+                self.chasers.append(p)
+            seg = T.ground_at(b.x, b.bottom()) or T.seg_near(b.x, b.bottom())
+            p.go_to(b.x, seg, RUN_SPEED)
+            return True
+        return False
+
+    def tick(self, dt):
+        w = self.w
+        T = w.terrain
+        for s in list(self.snacks):
+            s.step(dt, T)
+            if s.landed and s.age > 1.2 and s.eater is None:
+                cands = sorted(self.players(), key=lambda q: abs(q.cx() - s.x))
+                self.nudge(cands, 1)
+            e = s.eater
+            if e is not None:
+                if not self.free(e):
+                    s.eater = None
+                elif s.landed and abs(s.x - e.cx()) < 26 and abs(s.y - e.feet()) < 8:
+                    self.eat(e, s)
+            if s.age > 600 and s in self.snacks:                   # oubliée : elle disparaît
+                self.snacks.remove(s)
+                s.kill()
+        b = self.ball
+        if b is None:
+            return
+        b.step(dt)
+        if b.drag_off is not None:
+            return
+        self.play_t = max(0.0, self.play_t - dt)
+        self.chasers = [p for p in self.chasers if self.free(p)] if self.play_t > 0 else []
+        self.steer_t -= dt
+        for p in self.chasers:
+            near_x = abs(p.cx() - b.x) < 40
+            near_y = -60 < p.feet() - b.bottom() < 30
+            if near_x and near_y and p.grounded():
+                # tir ! vers le centre de l'écran ou vers un autre joueur
+                others = [q for q in self.chasers if q is not p]
+                if others and random.random() < 0.6:
+                    q = random.choice(others)
+                    dirn = 1 if q.cx() > p.cx() else -1
+                else:
+                    seg = p.seg or T.seg_near(p.cx(), p.feet())
+                    dirn = 1 if (seg.x0 + seg.x1) / 2 > p.cx() else -1
+                    if random.random() < 0.3:
+                        dirn = -dirn
+                p.facing = dirn
+                b.kick(dirn * rnd(320, 720), -rnd(260, 620))
+                p.attack_t = 0.3
+                p.hop(200)
+                p.fun = min(100.0, p.fun + 5)
+                p.stamina = max(0.0, p.stamina - 4)
+                if random.random() < 0.35:
+                    p.say(random.choice(BALL_LINES), 1.2)
+                self.play_t = max(self.play_t, 6.0)
+                if p.stamina < 20 or p.fun > 97:                     # il a assez joué
+                    self.chasers.remove(p)
+                    p.go_idle(rnd(3, 6))
+                    p.say("Pause !", 1.4)
+                break
+        if self.steer_t <= 0:
+            self.steer_t = 0.3
+            seg = T.ground_at(b.x, b.bottom()) or T.seg_near(b.x, b.bottom())
+            for p in self.chasers:
+                if p.state in ("idle", "walk") and p.grounded():
+                    p.go_to(b.x + (b.vx * 0.25), seg, RUN_SPEED)
+
+    def set_visible(self, on):
+        for s in self.snacks:
+            s.setVisible(on)
+        if self.ball is not None:
+            self.ball.setVisible(on)
+
+    def clear(self):
+        self.put_away()
+        for s in self.snacks:
+            s.kill()
+        self.snacks = []
+
+
+# --------------------------------------------------------------------------- #
+# Guerre totale : tout le monde passe en mode berserk et se bat contre tout le
+# monde, sans quartier (façon dessin animé). Manches : le dernier debout gagne,
+# puis tout le monde se relève pour la suivante.
+# --------------------------------------------------------------------------- #
+WAR_CRIES = ["RAAAAH !", "SANS QUARTIER !", "BERSERK !", "Tous contre tous !", "GRRRR !",
+             "Personne n'est mon ami !", "À L'ATTAQUE !", "Je vais tout casser !"]
+WAR_HITS = ["Prends ça !", "Et BIM !", "Encore !", "RAAH !", "Tu es à moi !", "Pas de pitié !"]
+WAR_SLAM = ["ONDE DE CHOC !", "SÉISME !", "RAAAAAH !"]
+WAR_KO = ["Gnééé...", "x_x", "Je reviendrai...", "Pas juste...", "Aïe aïe aïe..."]
+WAR_WIN = ["DERNIER DEBOUT !", "Qui d'autre ?!", "CHAMPION !", "Invincible !"]
+WAR_ROUND_PAUSE = 4.5
+WAR_ROUND_MAX = 120.0
+WAR_RAGE = 1.35            # dégâts au corps à corps
+WAR_ARMS_EVERY = (12.0, 22.0)
+
+
+class TotalWar:
+    def __init__(self, world):
+        self.w = world
+        self.active = False
+        self.round = 0
+        self.t = 0.0
+        self.pause_t = 0.0
+        self.winner = None
+        self.score = {}
+        self.kos = {}
+        self.cd = {}
+        self.arms_t = 0.0
+        self.sheltered = []
+
+    def fighters(self):
+        w = self.w
+        return [p for p in w.pets + w.family.alive()
+                if p.active() and getattr(p, "stage", "adulte") != "bébé"]
+
+    def standing(self):
+        return [p for p in self.fighters() if p.state != "ko" and not p.pending_ko]
+
+    # ---------- marche / arrêt ----------
+    def start(self):
+        w = self.w
+        if self.active:
+            return True
+        if w.role is not None:
+            p = random.choice(w.pets)
+            p.say("Pas pendant la chasse !", 2)
+            return False
+        if w.family.demo:
+            w.family.stop_demo(msg=False)
+        w.cancel_duo()
+        w.fanmeet.end(quiet=True)
+        w.family.end_scene()
+        w.toys.put_away()
+        self.active = True
+        self.round, self.score, self.kos = 0, {}, {}
+        self.sheltered = []
+        for p in w.family.alive():
+            if getattr(p, "stage", "") == "bébé":               # les bébés sont à l'abri (ils dorment)
+                self.sheltered.append(p)
+                p.duty = None
+                if p.state in ("idle", "walk"):
+                    p.sleep(9999)
+        self.new_round()
+        if w.tray is not None:
+            try:
+                w.tray.showMessage("H13ris — GUERRE TOTALE", "Mode berserk : tous contre tous, sans quartier !",
+                                   QSystemTrayIcon.MessageIcon.Warning, 4000)
+            except Exception:
+                pass
+        return True
+
+    def stop(self, quiet=False):
+        w = self.w
+        if not self.active:
+            return
+        self.active = False
+        w.clear_shots()
+        for p in w.pets + w.family.people:
+            p.berserk = False
+            p.pending_ko = False
+            p.mood = "hunt" if w.role == "hunter" else "scared" if w.role == "prey" else None
+            p.hp, p.hp_show = 100.0, 1.5
+            p.item, p.ammo = (None, 0) if p.item in WEAPONS else (p.item, p.ammo)
+            if p.state == "ko":
+                p.go_idle(rnd(1.5, 3))
+                p.hop(220)
+        for p in self.sheltered:
+            if p.state == "sleep":
+                p.wake(None)
+        self.sheltered = []
+        if w.family.active:
+            w.family.assign_duties(force=True)
+        if not quiet:
+            a, b = w.pets
+            if a.active():
+                a.say("Armistice... on se fait un câlin ?", 2.4)
+            if b.active():
+                b.set_expr("happy", 2.5)
+                b.emit("heart", 3, y=GROUND - 80)
+
+    def toggle(self, on):
+        if on:
+            ok = self.start()
+            if not ok:
+                self.w.sync_war_act()
+        else:
+            self.stop()
+
+    def new_round(self):
+        self.round += 1
+        self.t, self.pause_t, self.winner = 0.0, 0.0, None
+        self.arms_t = rnd(*WAR_ARMS_EVERY) * 0.5
+        self.cd = {}
+        for i, p in enumerate(self.fighters()):
+            if p.state == "sleep":
+                p.wake(None)
+            if p.state == "ko":
+                p.go_idle(0.2)
+            if p.ride_on is not None:
+                p.dismount(False)
+            p.berserk, p.mood = True, "war"
+            p.hp, p.hp_show, p.pending_ko = 100.0, 2.5, False
+            p.duty, p.helping, p.busy = None, None, False
+            p.ai["war_tgt"] = None
+            p.ai["hit_by"] = None
+            self.cd[p.name] = rnd(0.8, 1.8) + i * 0.1
+            self.score.setdefault(p.name, 0)
+            self.kos.setdefault(p.name, 0)
+            p.set_expr(None, 0)
+            p.emit("flame", 6, y=GROUND - 10, spread=26)
+            if random.random() < 0.6 or p in self.w.pets:
+                p.say(("Manche %d ! " % self.round if self.round > 1 and random.random() < 0.5 else "")
+                      + random.choice(WAR_CRIES), 2.0)
+        self.w.update_tray_tip()
+
+    # ---------- événements ----------
+    def on_hit(self, o, by):
+        if by and o is not None:
+            o.ai["hit_by"] = by
+
+    def on_ko(self, o, by):
+        self.kos[o.name] = self.kos.get(o.name, 0) + 1
+        if random.random() < 0.6:
+            o.say(random.choice(WAR_KO), 1.8)
+        if by:
+            killer = self.w.pet_by_name(by)
+            if killer is not None and killer.state != "ko" and random.random() < 0.5:
+                killer.say(random.choice(["K.-O. !", "Au suivant !", "Un de moins !", "QUI EST LE PROCHAIN ?"]), 1.6)
+
+    # ---------- boucle ----------
+    def tick(self, dt):
+        if not self.active or dt <= 0:
+            return
+        self.t += dt
+        fighters = self.fighters()
+        standing = [p for p in fighters if p.state != "ko" and not p.pending_ko]
+        if self.winner is not None or len(standing) <= 1:
+            if self.winner is None:
+                self.end_round(standing[0] if standing else None)
+            self.pause_t += dt
+            win = self.winner
+            if win is not None and win.active() and win.grounded() and int(self.pause_t * 1.5) != int((self.pause_t - dt) * 1.5):
+                win.hop(380)
+                win.emit("sparkle", 5, y=GROUND - 90)
+            if self.pause_t >= WAR_ROUND_PAUSE:
+                self.new_round()
+            return
+        if self.t > WAR_ROUND_MAX:                               # manche trop longue : le plus en forme gagne
+            self.end_round(max(standing, key=lambda q: q.hp))
+            return
+        self.arms_t -= dt
+        if self.arms_t <= 0:                                    # largage d'armes
+            self.arms_t = rnd(*WAR_ARMS_EVERY)
+            lucky = random.choice(standing)
+            if lucky.item not in WEAPONS:
+                lucky.give_item(random.choice(WEAPONS))
+        for f in standing:
+            self.brain(f, standing, dt)
+
+    def end_round(self, win):
+        w = self.w
+        self.winner = win if win is not None else self.w.pets[0]
+        self.pause_t = 0.0
+        w.clear_shots()
+        if win is not None:
+            self.score[win.name] = self.score.get(win.name, 0) + 1
+            win.set_expr("happy", WAR_ROUND_PAUSE)
+            win.say(random.choice(WAR_WIN), 2.6)
+            win.spark = 0.6
+            win.ai["war_tgt"] = None
+            if win.state == "walk":
+                win.go_idle(WAR_ROUND_PAUSE)
+        w.update_tray_tip()
+
+    def pick_target(self, f, standing):
+        others = [q for q in standing if q is not f]
+        if not others:
+            return None
+        cur = f.ai.get("war_tgt")
+        hb = f.ai.get("hit_by")
+        if hb:                                                  # vengeance immédiate
+            q = next((o for o in others if o.name == hb), None)
+            f.ai["hit_by"] = None
+            if q is not None and random.random() < 0.75:
+                f.ai["war_tgt"] = q
+                if random.random() < 0.25:
+                    f.say("Toi !! " + random.choice(["Tu vas voir !", "GRRR !", "Viens là !"]), 1.4)
+                return q
+        if cur in others and random.random() > 0.004:
+            return cur
+        f.ai["war_tgt"] = q = min(others, key=lambda o: abs(o.cx() - f.cx()) + abs(o.feet() - f.feet()) * 1.5
+                                 + rnd(0, 220))
+        return q
+
+    def brain(self, f, standing, dt):
+        w = self.w
+        if random.random() < dt * 2.5:                         # vapeur de rage
+            f.emit("smoke", 1, y=GROUND - 92, spread=14)
+        if f.state not in ("idle", "walk") or f.ride_on is not None or f.opening is not None:
+            return
+        tgt = self.pick_target(f, standing)
+        if tgt is None:
+            return
+        self.cd[f.name] = self.cd.get(f.name, 1.0) - dt
+        dx = tgt.cx() - f.cx()
+        d = abs(dx)
+        elev = tgt.feet() - f.feet()
+        dirn = 1 if dx > 0 else -1
+        if f.state == "idle":
+            f.facing = dirn
+        if self.cd[f.name] > 0 or not f.grounded():
+            if f.state == "idle" and d > 90 and f.grounded() and self.cd[f.name] < 0.5:
+                f.go_to(tgt.cx() - dirn * 50, tgt.seg, RUN_SPEED * 1.2)
+            return
+        f.facing = dirn
+        near = [q for q in standing if q is not f and abs(q.cx() - f.cx()) < 140 and abs(q.feet() - f.feet()) < 70]
+        r = random.random()
+        if len(near) >= 2 and r < 0.35:                         # onde de choc berserk
+            f.say(random.choice(WAR_SLAM), 1.4)
+            f.hop(420)
+            f.emit("flame", 8, y=GROUND - 6, spread=40)
+            f.emit("dust", 8, y=GROUND - 2, spread=60)
+            for q in near:
+                qd = 1 if q.cx() > f.cx() else -1
+                w.hit(q, rnd(10, 15), qd, "slam", f)
+            self.cd[f.name] = rnd(1.6, 2.4)
+            return
+        if f.item in WEAPONS and w.attack(f, tgt, d, elev):
+            self.cd[f.name] = rnd(0.45, 0.9)
+            return
+        if d < 66 and abs(elev) < 60:                           # corps à corps
+            w.hit(tgt, rnd(10, 15) * WAR_RAGE, dirn, "tackle", f)
+            f.attack_t = 0.3
+            f.hop(240)
+            if random.random() < 0.2:
+                f.say(random.choice(WAR_HITS), 1.1)
+            self.cd[f.name] = rnd(0.35, 0.75)
+        elif d < 520 and r < 0.55:
+            if r < 0.2 and d > 180:                             # salve en cloche
+                for T_ in (0.7, 0.9, 1.1):
+                    w.shoot(f, tgt, arc=True, T=T_ * max(0.8, d / 420), dmg=rnd(7, 10))
+                self.cd[f.name] = rnd(1.0, 1.6)
+            else:
+                w.shoot(f, tgt, arc=(d > 260 or abs(elev) > 60), T=max(0.6, d / 420),
+                        spread=60 if abs(elev) > 60 else 12, dmg=rnd(9, 13))
+                self.cd[f.name] = rnd(0.5, 1.0)
+        else:                                                   # charge
+            f.go_to(tgt.cx() - dirn * 40, tgt.seg, RUN_SPEED * 1.35)
+            if random.random() < 0.15:
+                f.say(random.choice(WAR_CRIES), 1.2)
+            self.cd[f.name] = rnd(0.25, 0.5)
+
+    def status(self):
+        if not self.active:
+            return None
+        top = sorted(self.score.items(), key=lambda kv: -kv[1])[:3]
+        return "⚔ Guerre totale — manche %d · %s" % (
+            self.round, " · ".join("%s %d" % kv for kv in top) if top else "")
+
+
 class World:
     def __init__(self, app, headless=False, fake_terrain=None):
         self.app = app
@@ -6656,7 +7847,7 @@ class World:
         self.opened = 0
         self.score = {"Hybris": 0, "Iblis": 0}
         self.bond = 60.0
-        self.settings = QSettings("H13ris", "DesktopPets")
+        self.settings = app_settings()
         self.mode = self.settings.value("mode", DEFAULT_MODE)
         if self.mode not in MODES:
             self.mode = DEFAULT_MODE
@@ -6699,6 +7890,14 @@ class World:
         self.next_int = 0
         self.family = Family(self)
         self.fanmeet = FanMeet(self)
+        self.toys = Toys(self)
+        self.war = TotalWar(self)
+        self.backups = Backups(self)
+        # hauts des fenêtres ouvertes = plateformes
+        self.win_walk = self.settings.value("windows", True, type=bool)
+        self.window_source = window_rects
+        self.win_check = 1.0
+        self.climb_cd = rnd(20, 40)
 
         # point d'apparition : l'écran principal, ou loin des autres instances
         home, base = self.terrain.segs[0], None
@@ -6778,6 +7977,7 @@ class World:
             pr.hide()
         self.family.set_visible(False)
         self.fanmeet.end(quiet=True)
+        self.toys.clear()
         self.link.close()
 
     # ---------- boucle ----------
@@ -6799,17 +7999,19 @@ class World:
                     pr.hide()
                 self.family.set_visible(False)
                 self.fanmeet.set_visible(False)
+                self.toys.set_visible(False)
             elif not fs and self.paused:
                 self.paused = False
                 for p in self.everyone():
                     p.setVisible(self.visible and not p.gone)
                 self.ensure_props()
+                self.toys.set_visible(self.visible)
         fps_active, fps_sleep = (ECO_FPS_ACTIVE, ECO_FPS_SLEEP) if self.eco else (FPS_ACTIVE, FPS_SLEEP)
         if self.eco and self.user_idle() >= ECO_IDLE:
             fps_active = ECO_FPS_IDLE
         want = 500 if self.paused else 1000 // (
             fps_sleep if all(p.state == "sleep" or not p.active() for p in self.everyone())
-            and not self.shots and self.family.scene is None else fps_active)
+            and not self.shots and self.family.scene is None and self.toys.ball is None else fps_active)
         if want != self.interval:
             self.interval = want
             self.timer.setInterval(want)
@@ -6835,6 +8037,112 @@ class World:
             self.advance(0.1)
             dt -= 0.1
         self.advance(dt)
+
+    # ---------- hauts des fenêtres ----------
+    def windows_tick(self, dt):
+        T = self.terrain
+        if not self.win_walk or self.paused:
+            if T.plats:
+                self.apply_windows([])
+            return
+        self.win_check -= dt
+        if self.win_check > 0:
+            return
+        riders = any(p.seg is not None and p.seg.is_window for p in self.everyone())
+        self.win_check = 0.2 if riders else (1.5 if self.eco else 0.8)
+        try:
+            rects = self.window_source()
+        except Exception:
+            rects = []
+        self.apply_windows(rects)
+
+    def apply_windows(self, rects):
+        """Met à jour les plateformes ; ceux qui sont dessus suivent leur fenêtre, ou tombent si elle part."""
+        T = self.terrain
+        T.set_windows(rects)
+        for p in self.everyone():
+            old = p.seg
+            if old is None or not old.is_window:
+                continue
+            new = T.plat_for(old.hwnd)
+            if p.state in ("fall", "drag", "tunnel", "ghost", "gone", "ride") or p.airborne or p.fly_t > 0:
+                p.seg = new
+                continue
+            if new is None:                                    # fenêtre fermée, réduite ou cachée
+                p.seg = None
+                if p.state == "sleep":
+                    p.wake(None)
+                p.airborne, p.vy = True, 0.0
+                if random.random() < 0.5:
+                    p.say(random.choice(["Ma fenêtre !", "Wooo !", "Hé, je tombe !"]), 1.4)
+                continue
+            dx, dy = new.wx - old.wx, new.yb - old.yb
+            p.x += dx
+            p.y += dy
+            p.seg = new
+            if p.state == "walk":
+                p.target_x += dx
+            if abs(dy) > 60 or abs(dx) > 120:
+                if random.random() < 0.3:
+                    p.say(random.choice(["Wouh, ça bouge !", "Ascenseur !", "Doucement !"]), 1.4)
+            if not new.contains(p.cx(), 4):                    # le bord a été recouvert : on glisse
+                p.seg = None
+                p.airborne, p.vy = True, 0.0
+
+    def window_decide(self, p):
+        """En paix : grimper sur une fenêtre proche, ou en redescendre (True si une action est lancée)."""
+        T = self.terrain
+        if not T.plats or not p.grounded() or p.state != "idle" or p.size < 0.6:
+            return False
+        if p.seg is not None and p.seg.is_window:
+            if random.random() < 0.35:                         # redescendre par un bord
+                seg = p.seg
+                edge = seg.x1 + 70 if (p.cx() - seg.x0) > (seg.x1 - p.cx()) else seg.x0 - 70
+                if p.walk_to(edge, WALK_SPEED * 1.2) and random.random() < 0.4:
+                    p.say(random.choice(["Je descends !", "Saut !", "À plus là-haut."]), 1.2)
+                return True
+            return False
+        if self.climb_cd > 0 or random.random() > 0.45:
+            return False
+        fy = p.feet()
+        cands = [pl for pl in T.plats if 70 < fy - pl.yb <= MAX_HOP - 20
+                 and pl.x0 - 380 < p.cx() < pl.x1 + 380]
+        if not cands:
+            return False
+        pl = random.choice(cands)
+        self.climb_cd = rnd(25, 70)
+        return self.jump_onto(p, pl)
+
+    def jump_onto(self, p, pl):
+        m = min(60, pl.width / 3)
+        tx = max(pl.x0 + m, min(pl.x1 - m, p.cx() + rnd(-80, 80)))
+        h = p.feet() - pl.yb
+        v0 = math.sqrt(2 * GRAVITY * h) + 120
+        t_up = v0 / GRAVITY
+        t_down = math.sqrt(max(0.0, 2 * (v0 * v0 / (2 * GRAVITY) - h) / GRAVITY))
+        vx = (tx - p.cx()) / (t_up + t_down)
+        if abs(vx) > 700:
+            return False
+        p.facing = 1 if vx >= 0 else -1
+        p.squash = 1.2
+        p.launch(vx, -v0)
+        p.land_msg = random.choice(["Vue imprenable !", "Je suis sur ta fenêtre !", "Le roi du monde !",
+                                    "Atterrissage OK.", "Coucou d'en haut !"])
+        if random.random() < 0.5:
+            p.say("Hop là-haut !", 1.0)
+        return True
+
+    def set_win_walk(self, on):
+        self.win_walk = bool(on)
+        self.settings.setValue("windows", self.win_walk)
+        self.win_check = 0.0
+
+    def sync_war_act(self):
+        act = getattr(self, "war_act", None)
+        if act is not None:
+            act.blockSignals(True)
+            act.setChecked(self.war.active)
+            act.blockSignals(False)
 
     # ---------- mode éco ----------
     def user_idle(self):
@@ -6879,6 +8187,8 @@ class World:
 
     def advance(self, dt):
         pdt = dt
+        if self.war.active:                                  # beaucoup de coups : arrêts sur image courts
+            self.freeze = min(self.freeze, 0.07)
         if self.freeze > 0:                                  # hit-stop
             self.freeze -= dt
             pdt = 0.0
@@ -6889,8 +8199,14 @@ class World:
             k.tick(pdt)
         for k in list(self.fanmeet.idols):
             k.tick(pdt)
-        self.family.tick(pdt)
+        if not self.war.active:                              # la vie du village s'arrête pendant la guerre
+            self.family.tick(pdt)
         self.fanmeet.tick(pdt)
+        self.windows_tick(dt)
+        self.toys.tick(pdt)
+        self.war.tick(pdt)
+        if not self.headless:
+            self.backups.tick(dt)
         self.link_tick(dt)
         self.online.tick(dt)
         self.props_tick(pdt)
@@ -6904,6 +8220,7 @@ class World:
 
     def misc_tick(self, dt):
         self.greet_cd = max(0.0, self.greet_cd - dt)
+        self.climb_cd = max(0.0, self.climb_cd - dt)
         for p in self.everyone():
             # ouverture de coffre en cours
             if p.opening is not None:
@@ -7738,9 +9055,11 @@ class World:
             o.hp_show = 2
             o.launch(dirn * 60, -120)
             return
-        crit = random.random() < 0.12
+        crit = random.random() < (0.22 if self.war.active else 0.12)
         dmg = dmg * (1.6 if crit else 1)
         o.hp = max(0.0, o.hp - dmg)
+        if self.war.active:
+            self.war.on_hit(o, by)
         o.hurt = 0.35
         o.floaters.append(["SUPER BONK !" if crit else random.choice(HIT_WORDS), 0.0])
         o.emit("sparkle", 3, y=GROUND - 70)
@@ -7749,6 +9068,8 @@ class World:
             if remote:
                 self.on_death(o, by)
             else:
+                if self.war.active and not o.pending_ko:
+                    self.war.on_ko(o, by)
                 o.pending_ko = True
                 o.launch(dirn * 300, -440)
                 o.say("Pouf...", 1.4)
@@ -7789,6 +9110,11 @@ class World:
         if p.opening is not None:
             p.timer = 0.5
             return
+        if self.war.active:                                  # la guerre pilote tout le monde
+            p.timer = 0.3
+            return
+        if self.toys.decide(p):
+            return
         if p.is_kid:
             return self.family.decide_person(p)
         cfg = self.cfg
@@ -7826,6 +9152,8 @@ class World:
             if p.use_item():
                 p.walk_to(T.random_x(), p.fly_speed)
                 return
+        if self.window_decide(p):
+            return
         r = random.random()
         if len(T.segs) > 1 and r < 0.12:
             seg = T.random_seg(exclude=p.seg)
@@ -8489,6 +9817,12 @@ class World:
                             ("💃 Danse", "dance"), ("💢 Bousculade", "bump")):
             add(inter, label, lambda _=False, k=kind: self.force_duo(k))
         inter.addSeparator()
+        add(inter, "🍪 Donner une friandise (sous le curseur)", lambda: self.toys.feed(1, at_cursor=True))
+        add(inter, "🍬 Pluie de friandises", lambda: self.toys.feed(5, at_cursor=False))
+        add(inter, "⚽ Lancer la balle", lambda: self.toys.throw_ball(at_cursor=True),
+            "La balle part du curseur ; attrape-la et relance-la à la souris, ils courent après.")
+        self.ball_away_act = add(inter, "🧺 Ranger la balle", self.toys.put_away)
+        inter.addSeparator()
         add(inter, "⚔ Bataille de polochons", lambda: self.force_duo("war"))
         self.peace_act = add(inter, "🕊 Armistice (câlin)", self.armistice)
 
@@ -8513,6 +9847,9 @@ class World:
         m.addSeparator()
 
         # actions rapides
+        self.war_act = check(m, "💥 Guerre totale (berserk)", self.war.active, self.war.toggle,
+                             "Tout le monde devient berserk et se bat contre tout le monde, sans quartier. "
+                             "Le dernier debout gagne la manche, puis tout le monde se relève. Décoche pour l'armistice.")
         self.demo_act = check(m, "🎬 Mode démo", False, self.family.toggle_demo,
                               "Une vie entière du village en huit minutes : naissance, école, bêtises, mariage, "
                               "petits-enfants, vieillesse. La vraie famille revient ensuite, intacte.")
@@ -8541,6 +9878,9 @@ class World:
         self.hunt_act = check(cfg, "🎯 Mode chasse entre instances", self.hunt_enabled, self.toggle_hunt,
                               "Lance le script une deuxième fois : la première instance devient la Garde, "
                               "les suivantes des intrus traqués.")
+        self.win_act = check(cfg, "🪟 Marcher sur le haut des fenêtres", self.win_walk, self.set_win_walk,
+                             "Ils grimpent sur tes fenêtres ouvertes, se laissent porter quand tu les déplaces "
+                             "et tombent si tu les fermes (Windows).")
         self.decor_act = check(cfg, "🏡 Décor du village (maison, école, bureau)", self.family.decor_on,
                                self.family.toggle_decor)
         self.moon_act = check(cfg, "☾ Départs vers la lune (vieillesse)", self.family.death_mode == "lune",
@@ -8555,6 +9895,11 @@ class World:
                                "Naissances, mariages, départs… trois notifications par jour au maximum.")
         if sys.platform == "win32":
             self.auto_act = check(cfg, "🚀 Lancer au démarrage de Windows", autostart_get(), self.toggle_autostart)
+        cfg.addSeparator()
+        self.backup_menu = cfg.addMenu("💾 Sauvegardes du village")
+        self.backup_menu.aboutToShow.connect(lambda: self.backups.fill_menu(self.backup_menu))
+        add(cfg, "📝 Journal d'erreurs", self.open_error_log,
+            "Les erreurs sont notées ici au lieu de faire planter les démons.")
         self.about_menu = m.addMenu("ℹ À propos — %s" % AUTHOR)
         self.about_menu.aboutToShow.connect(lambda: self.online.fill_about(self.about_menu))
         m.addSeparator()
@@ -8579,6 +9924,8 @@ class World:
             bits.append("🍃 éco")
         if self.duo and self.duo["kind"] == "war":
             bits.append("bataille !")
+        if self.war.active:
+            bits.insert(0, self.war.status())
         return " · ".join(bits)
 
     def refresh_menu(self):
@@ -8598,6 +9945,10 @@ class World:
         self.hide_act.setText("👁 Masquer" if self.visible else "👁 Afficher")
         self.demo_act.setEnabled(f.demo or (f.active and self.role is None))
         sync(self.demo_act, f.demo)
+        sync(self.war_act, self.war.active)
+        self.war_act.setEnabled(self.war.active or self.role is None)
+        sync(self.win_act, self.win_walk)
+        self.ball_away_act.setEnabled(self.toys.ball is not None)
         sync(self.hunt_act, self.hunt_enabled)
         sync(self.decor_act, f.decor_on)
         sync(self.moon_act, f.death_mode == "lune")
@@ -8743,6 +10094,12 @@ class World:
                 pr.hide()
             self.family.set_visible(False)
             self.fanmeet.set_visible(False)
+        self.toys.set_visible(self.visible)
+
+    def open_error_log(self):
+        if not os.path.exists(ERRORS.path):
+            ERRORS.info("journal créé (aucune erreur pour l'instant)")
+        open_path(ERRORS.path)
 
     @staticmethod
     def make_icon(pet):
@@ -8768,9 +10125,11 @@ def main():
                   else "Impossible (Windows uniquement).")
         except Exception:
             pass
-        QSettings("H13ris", "DesktopPets").setValue("autostart_init", True)
+        app_settings().setValue("autostart_init", True)
         return
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    ERRORS.install()
+    ERRORS.info("démarrage v%s (%s, Python %s)" % (APP_VERSION, sys.platform, sys.version.split()[0]))
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     world = World(app)  # noqa: F841 (garder la référence)
