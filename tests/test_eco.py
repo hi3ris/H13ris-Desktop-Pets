@@ -3,14 +3,14 @@ import os, sys, shutil, tempfile, random
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-import isolate  # noqa: F401  (réglages, village et liaison jetables)
+import isolate  # réglages, village et liaison jetables
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
 app = QApplication(sys.argv)
 hp.app_settings().clear()
 random.seed(3)
 IDLE = [0.0]
-hp.input_idle_seconds = lambda: IDLE[0]
+isolate.patch("input_idle_seconds", lambda: IDLE[0])
 w = hp.World(app, headless=True, fake_terrain=[hp.Seg(0, 1920, 1040, 0, "A")])
 a, b = w.pets
 DT = 1 / 30

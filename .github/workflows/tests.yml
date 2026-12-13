@@ -34,7 +34,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Vérification de syntaxe
-        run: python -m compileall -q h13ris_pets.py tests
+        run: python -m compileall -q h13ris_pets.py h13ris tests
 
       - name: Tests
         env:

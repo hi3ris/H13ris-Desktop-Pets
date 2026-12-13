@@ -37,7 +37,7 @@ and the first pair hunts the intruders. Fictional K-pop idol groups drop by for 
 school and homework on your real clock, mischief and scolding, courtship, weddings under
 a flower arch, grandchildren, old age and a farewell to the moon — everything saved
 between sessions, with a demo mode that plays a whole life in eight minutes.
-One Python file (PyQt6), vector-drawn, no open port, MIT. Its only network use is an optional HTTPS check of `feed.json` on GitHub every 6 h (update notice, sponsored messages).
+Pure Python (PyQt6), vector-drawn, no open port, MIT. Its only network use is an optional HTTPS check of `feed.json` on GitHub every 6 h (update notice, sponsored messages).
 
 ```bat
 pip install PyQt6
@@ -47,12 +47,14 @@ pythonw h13ris_pets.py
 Prefer a single `.exe`? Grab it from the [Releases](https://github.com/hi3ris/H13ris-Desktop-Pets/releases)
 page (Windows may show a SmartScreen warning for unsigned apps: *More info → Run anyway*).
 Right-click a demon for the menu. On a laptop, **Eco mode** (⚙ Réglages → 🍃 Mode éco) halves the frame rate,
-caps particles and lets the duo nap while you're away; by default it turns on by itself on battery. The documentation below is in French.
+caps particles and lets the duo nap while you're away; by default it turns on by itself on battery.
+New: **total war** (berserk free-for-all), treats and a ball to throw, walking on top of your windows,
+rotating village backups with export/import, and an error log. The documentation below is in French.
 
 ---
 
 Deux petits démons tout ronds qui vivent sur ton bureau Windows, sur tous tes écrans.
-Un seul fichier Python, zéro port ouvert. Seul accès réseau : la lecture de `feed.json` sur GitHub toutes les 6 h (désactivable).
+Pur Python (PyQt6), zéro port ouvert. Seul accès réseau : la lecture de `feed.json` sur GitHub toutes les 6 h (désactivable).
 
 ## `▚` Installation
 
@@ -143,6 +145,38 @@ sa couleur de cheveux, son accessoire, sa tenue, son rôle et sa pose signature.
 | :---: | :---: |
 | ![LUMI](docs/gif_fanmeeting_lumi.gif) | ![Membres et poses](docs/apercu_idoles.png) |
 
+## `▚` Guerre totale (berserk)
+
+**💥 Guerre totale (berserk)** dans le menu : Hybris, Iblis et tout le village passent en mode
+berserk (aura de rage, vapeur) et se battent **tous contre tous, sans quartier**, façon dessin animé :
+corps à corps, tirs et salves en cloche, onde de choc quand ils sont encerclés, vengeance contre
+le dernier qui les a frappés, armes larguées de temps en temps. Le dernier debout gagne la manche,
+tout le monde se relève et ça repart ; le score est dans l'infobulle de l'icône. Les bébés dorment
+à l'abri. Décocher = armistice (câlin, puis la vie du village reprend).
+
+## `▚` Jouets : friandises et balle
+
+**🎭 Interactions** : *Donner une friandise* (elle tombe du curseur), *Pluie de friandises*,
+*Lancer la balle*. Ils courent manger (la faim remonte), et jouent au foot avec la balle ;
+tu peux attraper la balle à la souris et la relancer, ils foncent dessus.
+
+## `▚` Sur le haut des fenêtres
+
+Sous Windows, le bord haut de tes fenêtres ouvertes devient une plateforme : les démons sautent
+dessus, se laissent transporter quand tu déplaces la fenêtre, et tombent quand tu la fermes ou la
+réduis. Seule la partie visible du bord compte (une fenêtre posée par-dessus la coupe).
+Désactivable : **⚙ Réglages → 🪟 Marcher sur le haut des fenêtres**.
+
+## `▚` Sauvegardes et journal d'erreurs
+
+**⚙ Réglages → 💾 Sauvegardes du village** : une copie est faite toutes les 6 h (les 10 dernières
+sont gardées), *Sauvegarder maintenant*, *Exporter le village…* (un fichier `.json` à garder ou à
+copier sur un autre PC), *Importer un village…*, *Restaurer une sauvegarde*. Avant un import, le
+village actuel est sauvegardé.
+
+**📝 Journal d'erreurs** : si quelque chose plante, l'erreur est notée dans `erreurs.log` et les
+démons continuent de vivre. Tout est dans `%APPDATA%\H13risDesktopPets`.
+
 ## `▚` Menu et réglages
 
 ![Menu](docs/apercu_menu.png)
@@ -178,16 +212,21 @@ Le programme lit [`feed.json`](feed.json) (HTTPS, toutes les 6 h, désactivable 
   un clic sur le démon qui parle ouvre le lien (liens `https://` uniquement ; désactivables).
 - `announce` : un message dit une seule fois (changer `id` pour en publier un nouveau).
 
-**Publier une mise à jour** : monter `APP_VERSION` dans `h13ris_pets.py`, publier une release
+**Publier une mise à jour** : monter `APP_VERSION` dans `h13ris/config.py`, publier une release
 (le `.exe` est compilé automatiquement), puis mettre la même `version` dans `feed.json`.
 
 **À propos** (menu ℹ) : créé par H13ris — [ramses.dagban.tg](https://ramses.dagban.tg).
 
 ## `▚` Tests
 
-Simulations accélérées, sans affichage (`QT_QPA_PLATFORM=offscreen`) :
+Simulations accélérées, sans affichage (`QT_QPA_PLATFORM=offscreen`). Ils tournent sur GitHub
+à chaque push (workflow **Tests**). Chaque test utilise des réglages, un village et un dossier de
+liaison jetables (`tests/isolate.py`) : lancer les tests ne touche jamais à ton vrai village.
 
 ```bash
+python tests/run_all.py        # tous, en parallèle (code de sortie 1 si un test échoue)
+python tests/run_all.py eco v4 # seulement certains
+python tests/test_extras.py    # guerre totale, balle, friandises, fenêtres, sauvegardes, journal
 python tests/test_life.py      # cycle de vie complet : école, devoirs, bêtises, mariage, départ
 python tests/test_natural.py   # une journée réelle du village
 python tests/test_demo.py      # mode démo de bout en bout
@@ -202,11 +241,16 @@ python tests/make_gifs.py      # régénère les GIF de docs/
 
 ## `▚` Structure
 
-- `h13ris_pets.py` — tout le programme (PyQt6, dessin vectoriel, aucune ressource externe)
+- `h13ris_pets.py` — lance l'application (à garder à côté du dossier `h13ris/`)
+- `h13ris/` — le programme (PyQt6, dessin vectoriel, aucune ressource externe) :
+  `config` (réglages, textes), `util`, `system` (Windows, données, journal d'erreurs), `terrain`,
+  `pet`, `person`, `overlays`, `link`, `family`, `backups`, `fanmeet`, `online`, `toys`, `war`,
+  `world` (boucle, menu, `main`)
 - `docs/` — aperçus, GIF, icône et les deux notes de recherche qui ont guidé le design
   (mascottes mignonnes, vie de famille simulée)
 - `tests/` — simulations et générateurs d'aperçus
-- `.github/workflows/build-exe.yml` — compile le `.exe` (PyInstaller) à chaque release
+- `.github/workflows/build-exe.yml` — compile le `.exe` (PyInstaller) à chaque push et release
+- `.github/workflows/tests.yml` — lance les tests à chaque push
 
 <div align="center">
 

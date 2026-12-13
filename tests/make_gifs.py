@@ -3,7 +3,7 @@ import os, sys, random, shutil, tempfile, types, datetime as _dt
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
-import isolate  # noqa: F401  (réglages, village et liaison jetables)
+import isolate  # réglages, village et liaison jetables
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QImage, QPainter, QColor, QPen
@@ -12,7 +12,7 @@ from PIL import Image
 
 app = QApplication(sys.argv)
 hp.app_settings().clear()
-hp.webbrowser = types.SimpleNamespace(open=lambda *a, **k: True)
+isolate.patch("webbrowser", types.SimpleNamespace(open=lambda *a, **k: True))
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs")
 FPS = 12
 DT = 1 / 30.0
@@ -31,7 +31,7 @@ class FakeDT(_dt.datetime):
 
 def set_time(h, day=23):
     FakeDT.NOW = FakeDT(2026, 9, day, int(h), int(round((h % 1) * 60)) % 60)
-    hp.datetime = types.SimpleNamespace(datetime=FakeDT, date=_dt.date)
+    isolate.patch("datetime", types.SimpleNamespace(datetime=FakeDT, date=_dt.date))
 
 
 set_time(10.0)

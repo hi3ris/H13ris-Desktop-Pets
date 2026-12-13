@@ -3,7 +3,7 @@ import os, sys, random, collections, datetime as _dt, types, shutil, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
-import isolate  # noqa: F401  (réglages, village et liaison jetables)
+import isolate  # réglages, village et liaison jetables
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
 
@@ -12,7 +12,7 @@ hp.app_settings().clear()
 random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 3)
 FAKE = [hp.Seg(0, 1920, 1040, 0, "A"), hp.Seg(1920, 4480, 1400, 0, "B")]
 DT = 1 / 30
-hp.webbrowser = types.SimpleNamespace(open=lambda *a, **k: True)
+isolate.patch("webbrowser", types.SimpleNamespace(open=lambda *a, **k: True))
 
 
 class FakeDT(_dt.datetime):
@@ -25,7 +25,7 @@ class FakeDT(_dt.datetime):
 
 def set_time(h, day=23):
     FakeDT.NOW = FakeDT(2026, 9, day, int(h), int(round((h % 1) * 60)) % 60)
-    hp.datetime = types.SimpleNamespace(datetime=FakeDT, date=_dt.date)
+    isolate.patch("datetime", types.SimpleNamespace(datetime=FakeDT, date=_dt.date))
 
 
 SAY = collections.Counter()
