@@ -3,15 +3,16 @@ import os, sys, random, shutil, tempfile, types, datetime as _dt
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
+import isolate  # réglages, village et liaison jetables
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QImage, QPainter, QColor, QPen
-from PyQt6.QtCore import QSettings, QPointF
+from PyQt6.QtCore import QPointF
 from PIL import Image
 
 app = QApplication(sys.argv)
-QSettings("H13ris", "DesktopPets").clear()
-hp.webbrowser = types.SimpleNamespace(open=lambda *a, **k: True)
+hp.app_settings().clear()
+isolate.patch("webbrowser", types.SimpleNamespace(open=lambda *a, **k: True))
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs")
 FPS = 12
 DT = 1 / 30.0
@@ -30,7 +31,7 @@ class FakeDT(_dt.datetime):
 
 def set_time(h, day=23):
     FakeDT.NOW = FakeDT(2026, 9, day, int(h), int(round((h % 1) * 60)) % 60)
-    hp.datetime = types.SimpleNamespace(datetime=FakeDT, date=_dt.date)
+    isolate.patch("datetime", types.SimpleNamespace(datetime=FakeDT, date=_dt.date))
 
 
 set_time(10.0)
@@ -38,7 +39,7 @@ set_time(10.0)
 
 def new_world(seed, decor=True):
     random.seed(seed)
-    QSettings("H13ris", "DesktopPets").clear()
+    hp.app_settings().clear()
     w = hp.World(app, headless=True, fake_terrain=SEG)
     if not decor:
         w.family.toggle_decor(False)
@@ -218,7 +219,7 @@ def gif_flight():
 # ---------------------------------------------------------------- chasse (deux instances)
 def gif_hunt():
     random.seed(7)
-    QSettings("H13ris", "DesktopPets").clear()
+    hp.app_settings().clear()
     wa = hp.World(app, headless=True, fake_terrain=SEG)          # la Garde (première instance)
     wa.family.toggle_decor(False)
     settle(wa, 0.3)

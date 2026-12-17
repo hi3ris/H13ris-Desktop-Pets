@@ -3,16 +3,16 @@ import os, sys, random, collections, datetime as _dt, types, shutil, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
+import isolate  # réglages, village et liaison jetables
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import QSettings
 
 app = QApplication(sys.argv)
-QSettings("H13ris", "DesktopPets").clear()
+hp.app_settings().clear()
 random.seed(int(sys.argv[1]) if len(sys.argv) > 1 else 3)
 FAKE = [hp.Seg(0, 1920, 1040, 0, "A"), hp.Seg(1920, 4480, 1400, 0, "B")]
 DT = 1 / 30
-hp.webbrowser = types.SimpleNamespace(open=lambda *a, **k: True)
+isolate.patch("webbrowser", types.SimpleNamespace(open=lambda *a, **k: True))
 
 
 class FakeDT(_dt.datetime):
@@ -25,7 +25,7 @@ class FakeDT(_dt.datetime):
 
 def set_time(h, day=23):
     FakeDT.NOW = FakeDT(2026, 9, day, int(h), int(round((h % 1) * 60)) % 60)
-    hp.datetime = types.SimpleNamespace(datetime=FakeDT, date=_dt.date)
+    isolate.patch("datetime", types.SimpleNamespace(datetime=FakeDT, date=_dt.date))
 
 
 SAY = collections.Counter()
@@ -136,12 +136,17 @@ for p in f.people:
     p.age = 15.0
 set_time(17.0, day=24)
 f.assign_duties(force=True)
-t = 0
-while (f.scene is not None or f.queue) and t < 300:
-    run(0.5)
-    t += 0.5
-f.visitor_cd = 5.0
-run(30)
+run(1)                                   # les anniversaires (15 ans) se déclenchent ici
+for attempt in range(10):
+    t = 0
+    while (f.scene is not None or f.queue) and t < 300:   # pas de visite pendant une fête
+        run(0.5)
+        t += 0.5
+    f.visitor_cd = 0.5
+    run(2)
+    if any(p.visitor for p in f.people):
+        break
+run(28)
 vis = [p for p in f.people if p.visitor]
 print("visiteur naturel :", [(p.name, p.stage) for p in vis], "| population", f.population())
 assert vis

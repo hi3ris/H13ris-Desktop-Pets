@@ -3,17 +3,17 @@ import os, sys, json, types, shutil, tempfile, random
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 shutil.rmtree(os.path.join(tempfile.gettempdir(), "h13ris_pets"), ignore_errors=True)
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+import isolate  # réglages, village et liaison jetables
 import h13ris_pets as hp
 from PyQt6.QtWidgets import QApplication, QMenu
-from PyQt6.QtCore import QSettings
 app = QApplication(sys.argv)
-QSettings("H13ris", "DesktopPets").clear()
+hp.app_settings().clear()
 random.seed(2)
 opened = []
-hp.webbrowser = types.SimpleNamespace(open=lambda u, *a, **k: opened.append(u))
+isolate.patch("webbrowser", types.SimpleNamespace(open=lambda u, *a, **k: opened.append(u)))
 FEED = dict(version="9.9.0", notes="Test", ads=[dict(text="Qui m'a créé ? ramses.dagban.tg", url="https://ramses.dagban.tg"),
                                              dict(text="lien pas sûr", url="http://evil")], ad_every_min=10)
-hp.http_get = lambda url, **k: json.dumps(FEED).encode()
+isolate.patch("http_get", lambda url, **k: json.dumps(FEED).encode())
 w = hp.World(app, headless=True, fake_terrain=[hp.Seg(0, 1920, 1040, 0, "A")])
 o = w.online
 DT = 1 / 30
