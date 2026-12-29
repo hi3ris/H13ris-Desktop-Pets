@@ -127,9 +127,20 @@ run(120)
 print("7h : ", [(p.name, p.duty, p.state, int(p.energy)) for p in w.everyone()])
 assert all(p.state != "sleep" for p in f.people), "enfants encore au lit à 7h"
 set_time(8.5, day=24)
-run(90)
+
+
+def at_school():
+    return all(p.duty == "school" and abs(p.cx() - f.school_x()) < 160 for p in f.people)
+
+
+# tous à l'école en moins de 90 s ; pas de contrôle à un instant fixe : un enfant déjà arrivé
+# peut être écarté un moment avant de revenir
+for _ in range(90):
+    run(1)
+    if at_school():
+        break
 print("8h30 :", [(p.name, p.duty, p.state, int(abs(p.cx() - f.school_x()))) for p in f.people])
-assert all(p.duty == "school" and abs(p.cx() - f.school_x()) < 160 for p in f.people)
+assert at_school(), "enfants pas à l'école"
 
 # ---- visiteur naturel : on avance jusqu'à ce qu'un adulte célibataire attire quelqu'un ----
 for p in f.people:
