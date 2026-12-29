@@ -212,8 +212,12 @@ Le programme lit [`feed.json`](feed.json) (HTTPS, toutes les 6 h, désactivable 
   un clic sur le démon qui parle ouvre le lien (liens `https://` uniquement ; désactivables).
 - `announce` : un message dit une seule fois (changer `id` pour en publier un nouveau).
 
-**Publier une mise à jour** : monter `APP_VERSION` dans `h13ris/config.py`, publier une release
-(le `.exe` est compilé automatiquement), puis mettre la même `version` dans `feed.json`.
+**Publier une mise à jour** : rien à faire, chaque changement du programme qui arrive sur `main` crée
+une release avec le `.exe` dès que le build a réussi. Le dernier chiffre monte tout seul
+(5.2.0 → 5.2.1) ; pour choisir le numéro, monter `APP_VERSION` dans `h13ris/config.py`.
+
+**Prévenir les utilisateurs** : une release seule n'affiche rien chez eux. Pour l'annoncer, monter
+`APP_VERSION`, attendre la release, puis mettre la même `version` dans `feed.json`.
 
 **À propos** (menu ℹ) : créé par H13ris — [ramses.dagban.tg](https://ramses.dagban.tg).
 
@@ -232,6 +236,7 @@ python tests/test_natural.py   # une journée réelle du village
 python tests/test_demo.py      # mode démo de bout en bout
 python tests/test_online.py    # flux simulé : annonce de mise à jour, messages, à propos
 python tests/test_fanmeet.py   # fan meeting : chaque groupe, groupe perso, interruptions
+python tests/test_release.py   # choix du numéro de la release automatique
 python tests/test_eco.py       # mode éco : images/s, particules, sieste, liaison, réglage
 python tests/test_v3.py        # duos, coffres, chasse entre trois instances
 python tests/test_v4.py        # vol et intrus armés
@@ -249,7 +254,7 @@ python tests/make_gifs.py      # régénère les GIF de docs/
 - `docs/` — aperçus, GIF, icône et les deux notes de recherche qui ont guidé le design
   (mascottes mignonnes, vie de famille simulée)
 - `tests/` — simulations et générateurs d'aperçus
-- `.github/workflows/build-exe.yml` — compile le `.exe` (PyInstaller) à chaque push et release
+- `.github/workflows/build-exe.yml` — compile le `.exe` (PyInstaller) à chaque push et le publie en release sur `main`
 - `.github/workflows/tests.yml` — lance les tests à chaque push
 
 <div align="center">

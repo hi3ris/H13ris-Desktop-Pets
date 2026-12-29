@@ -11,22 +11,36 @@ on:
     types: [published]
   workflow_dispatch:
 
+# sur main on laisse finir le build en cours : il est peut-être en train de publier
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'release' }}
+  cancel-in-progress: ${{ github.event_name != 'release' && github.ref != 'refs/heads/main' }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tout l'historique et les tags, pour choisir la version
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Choose release version (main only)
+        id: version
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          version=$(python .github/release_version.py)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version à publier : ${version:-aucune}"
 
       - name: Install dependencies
         run: pip install PyQt6 pyinstaller
@@ -45,8 +59,32 @@ jobs:
           path: dist/H13risDesktopPets.exe
           retention-days: 30
 
-      - name: Attach to release
+  # main : crée la release avec l'exe. Release publiée à la main : y attache l'exe.
+  # (une release créée ici avec GITHUB_TOKEN ne relance pas ce workflow)
+  release:
+    needs: build
+    if: github.event_name == 'release' || needs.build.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: H13risDesktopPets-windows-${{ github.sha }}
+
+      - name: Attach to published release
         if: github.event_name == 'release'
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/H13risDesktopPets.exe --clobber
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" H13risDesktopPets.exe --clobber
+
+      - name: Create release
+        if: github.event_name != 'release'
+        env:
+          TAG: v${{ needs.build.outputs.version }}
+        run: >
+          gh release create "$TAG" H13risDesktopPets.exe
+          --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest
